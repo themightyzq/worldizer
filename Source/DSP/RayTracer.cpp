@@ -31,7 +31,8 @@ namespace
     }
 }
 
-RayTracer::Result RayTracer::trace (const Scene& scene, const Settings& settings, int sampleRate) const
+RayTracer::Result RayTracer::trace (const Scene& scene, const Settings& settings, int sampleRate,
+                                    const std::function<bool()>& shouldAbort) const
 {
     const auto& source   = scene.getSource();
     const auto& micArray = scene.getMicArray();
@@ -100,6 +101,12 @@ RayTracer::Result RayTracer::trace (const Scene& scene, const Settings& settings
 
     for (int i = 0; i < settings.numRays; ++i)
     {
+        if (shouldAbort && (i % kAbortCheckInterval) == 0 && shouldAbort())
+        {
+            result.aborted = true;
+            return result;
+        }
+
         const Vec3  dir      = source.sampleEmissionDirection (random);
         const float emitGain = source.getEmissionGain (dir);
         traceRay (brushList, micArray, sourcePos, dir, emitGain, settings, result, random);

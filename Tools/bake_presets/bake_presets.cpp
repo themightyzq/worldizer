@@ -34,12 +34,6 @@ namespace
         const char* description;
         juce::StringArray tags;
 
-        // Slice 5.5 / 6 defaults (empty = none). Beds/characters reference
-        // CharacterLibrary ids; applied when the USER selects the preset.
-        const char* ambientBed      = "";
-        float       ambientLevelDb  = -20.0f;
-        const char* sourceCharacter = "";
-        const char* micCharacter    = "";
         bool        isLibraryScene  = false;   // LibraryScenes::byName vs TestScenes::byName
     };
 }
@@ -59,92 +53,92 @@ int main (int argc, char** argv)
     embedDir.createDirectory();
 
     const std::vector<Info> infos = {
-        // === Test (Slices 1-5; beds added in Slice 6) ===
+        // === Test (Slices 1-5) ===
         { "anechoic", "anechoic", "Anechoic", "Test",
           "A single absorbent ground plane - essentially dry. Direct sound only; used to verify the dry path.",
           { "test", "dry", "reference" } },
         { "smallConcreteRoom", "small_concrete_room", "Small Concrete Room", "Test",
           "A 6x4x3 m room with a concrete floor and drywall walls/ceiling. Tight, dense early reflections; ~0.55 s decay.",
-          { "test", "small", "indoor", "concrete", "reflective" }, "amb_small_room", -26.0f },
+          { "test", "small", "indoor", "concrete", "reflective" } },
         { "hallway", "hallway", "Hallway", "Test",
           "A 20x2x2.5 m corridor with a wood floor and drywall walls. Flutter echo between parallel walls; ~1.1 s decay.",
-          { "test", "hallway", "indoor", "corridor", "flutter" }, "amb_fluorescent", -28.0f },
+          { "test", "hallway", "indoor", "corridor", "flutter" } },
         { "forestClearing", "forest_clearing", "Forest Clearing", "Test",
           "An outdoor clearing: gravel ground, scattered trees, no ceiling. Sparse, distant-sounding reflections.",
-          { "test", "outdoor", "forest", "sparse", "open" }, "amb_outdoor_air", -22.0f },
+          { "test", "outdoor", "forest", "sparse", "open" } },
         { "gymnasium", "gymnasium", "Gymnasium", "Test",
           "A 30x20x8 m hall with a concrete floor and drywall walls/ceiling. Long, dark ~4.8 s decay that darkens as it fades.",
-          { "test", "large", "indoor", "gymnasium", "long" }, "amb_room_hvac", -24.0f },
+          { "test", "large", "indoor", "gymnasium", "long" } },
 
         // === Indoor ===
         { "stairwell", "stairwell", "Stairwell", "Indoor",
           "A 12 m concrete shaft with landings. Stacked vertical slap and a hard institutional decay.",
-          { "indoor", "concrete", "vertical", "slap" }, "amb_small_room", -26.0f, "", "", true },
+          { "indoor", "concrete", "vertical", "slap" }, true },
         { "parkingGarage", "parking_garage", "Parking Garage", "Indoor",
           "A 40x30 m slab under a 2.6 m ceiling with columns. Boomy, smeared, claustrophobically wide.",
-          { "indoor", "concrete", "large", "boomy" }, "amb_room_hvac", -22.0f, "", "", true },
+          { "indoor", "concrete", "large", "boomy" }, true },
         { "tiledBathroom", "tiled_bathroom", "Tiled Bathroom", "Indoor",
           "A tiny tile box with a porcelain tub. Bright, splashy ring - the classic bathroom sound.",
-          { "indoor", "tile", "small", "bright" }, "amb_small_room", -30.0f, "", "", true },
+          { "indoor", "tile", "small", "bright" }, true },
         { "bedroom", "bedroom", "Bedroom", "Indoor",
           "A carpeted domestic room with a curtained wall and a bed. Short, soft, intimate decay.",
-          { "indoor", "domestic", "small", "soft" }, "amb_small_room", -28.0f, "", "", true },
+          { "indoor", "domestic", "small", "soft" }, true },
         { "cathedral", "cathedral", "Cathedral", "Indoor",
           "A 44 m stone nave under a 20 m vault with marble columns. Seconds of slowly blooming wash.",
-          { "indoor", "stone", "huge", "long", "sacred" }, "amb_small_room", -30.0f, "", "", true },
+          { "indoor", "stone", "huge", "long", "sacred" }, true },
         { "warehouse", "warehouse", "Warehouse", "Indoor",
           "A 45x28x9 m metal hall broken up by crate stacks. Big, ringy, industrially untidy.",
-          { "indoor", "metal", "large", "industrial" }, "amb_room_hvac", -24.0f, "", "", true },
+          { "indoor", "metal", "large", "industrial" }, true },
         { "closet", "closet", "Closet", "Indoor",
           "A clothes-lined booth. Nearly dead, uncomfortably close - a natural vocal booth.",
-          { "indoor", "tiny", "dead", "intimate" }, "amb_small_room", -34.0f, "", "", true },
+          { "indoor", "tiny", "dead", "intimate" }, true },
         { "kitchen", "kitchen", "Kitchen", "Indoor",
           "Tile floor, counter runs, and a fridge. Small, clattery, domestic with a hard edge.",
-          { "indoor", "tile", "domestic", "small" }, "amb_fluorescent", -26.0f, "", "", true },
+          { "indoor", "tile", "domestic", "small" }, true },
 
         // === Outdoor ===
         { "backAlley", "back_alley", "Back Alley", "Outdoor",
           "Two 12 m brick facades four metres apart over asphalt. Tight urban slap with open ends.",
-          { "outdoor", "urban", "slap", "narrow" }, "amb_city_rumble", -22.0f, "", "", true },
+          { "outdoor", "urban", "slap", "narrow" }, true },
         { "courtyard", "courtyard", "Courtyard", "Outdoor",
           "A walled 14 m court open to the sky: grass, a fountain, plaster walls. Contained but airy.",
-          { "outdoor", "walled", "open-sky", "airy" }, "amb_outdoor_air", -24.0f, "", "", true },
+          { "outdoor", "walled", "open-sky", "airy" }, true },
         { "canyon", "canyon", "Canyon", "Outdoor",
           "Two colossal rock faces 26 m apart over gravel. Discrete, far-apart echoes under open sky.",
-          { "outdoor", "rock", "echo", "huge" }, "amb_outdoor_air", -20.0f, "", "", true },
+          { "outdoor", "rock", "echo", "huge" }, true },
         { "streetTunnel", "street_tunnel", "Street Tunnel", "Outdoor",
           "A 36 m concrete tube open at both ends. Directional boom that vanishes out the exits.",
-          { "outdoor", "tunnel", "concrete", "boom" }, "amb_city_rumble", -20.0f, "", "", true },
+          { "outdoor", "tunnel", "concrete", "boom" }, true },
 
         // === Vehicles & Devices ===
         { "carInterior", "car_interior", "Car Interior", "Vehicles & Devices",
           "A padded, glass-sided cabin. Boxy closeness with almost no tail - pure early reflections.",
-          { "vehicle", "cabin", "tiny", "boxy" }, "amb_city_rumble", -26.0f, "spk_car_speaker", "", true },
+          { "vehicle", "cabin", "tiny", "boxy" }, true },
         { "cargoVan", "cargo_van", "Cargo Van", "Vehicles & Devices",
           "An empty steel cargo box on wheels. Ringy metallic clatter around a wood floor.",
-          { "vehicle", "metal", "ringy" }, "amb_city_rumble", -24.0f, "", "", true },
+          { "vehicle", "metal", "ringy" }, true },
 
         // === Cinematic ===
         { "bunker", "bunker", "Bunker", "Cinematic",
           "A low concrete cell behind a metal bulkhead. Oppressive close slap; nowhere for sound to go.",
-          { "cinematic", "concrete", "low", "oppressive" }, "amb_room_hvac", -26.0f, "", "mic_dynamic_stage", true },
+          { "cinematic", "concrete", "low", "oppressive" }, true },
         { "cave", "cave", "Cave", "Cinematic",
           "An irregular rock chamber with a boulder. Diffuse, direction-less rumble and soft echo.",
-          { "cinematic", "rock", "diffuse", "dark" }, "amb_small_room", -30.0f, "", "", true },
+          { "cinematic", "rock", "diffuse", "dark" }, true },
         { "grainSilo", "grain_silo", "Grain Silo", "Cinematic",
           "A 16 m metal shaft. A singing vertical ring that hangs high above the source.",
-          { "cinematic", "metal", "vertical", "ring" }, "amb_small_room", -30.0f, "", "", true },
+          { "cinematic", "metal", "vertical", "ring" }, true },
 
         // === Experimental ===
         { "infiniteCorridor", "infinite_corridor", "Infinite Corridor", "Experimental",
           "A 64 m glass hallway. Endless flutter that stops feeling like a place at all.",
-          { "experimental", "flutter", "glass", "unreal" }, "amb_tape_hiss", -28.0f, "spk_intercom", "", true },
+          { "experimental", "flutter", "glass", "unreal" }, true },
         { "resonantTank", "resonant_tank", "Resonant Tank", "Experimental",
           "A sealed all-metal cube. A brutal metallic ring - worldizing as sound design weapon.",
-          { "experimental", "metal", "resonant", "aggressive" }, "amb_tape_hiss", -30.0f, "", "mic_contact", true },
+          { "experimental", "metal", "resonant", "aggressive" }, true },
         { "deadRoom", "dead_room", "Dead Room", "Experimental",
           "Curtains over carpet under acoustic tile. Drier than outdoors, yet unmistakably a room.",
-          { "experimental", "dead", "dry", "booth" }, "amb_tape_hiss", -34.0f, "", "", true },
+          { "experimental", "dead", "dry", "booth" }, true },
     };
 
     const int rays = 100000, bounces = 32, seed = 42;
@@ -191,10 +185,6 @@ int main (int argc, char** argv)
         meta.description = info.description;
         meta.author      = "ZQ SFX";
         meta.tags        = info.tags;
-        meta.ambientBed             = info.ambientBed;
-        meta.ambientLevelDb         = info.ambientLevelDb;
-        meta.defaultSourceCharacter = info.sourceCharacter;
-        meta.defaultMicCharacter    = info.micCharacter;
         meta.renderNumRays    = rays;
         meta.renderMaxBounces = bounces;
         meta.renderSampleRate = 48000;

@@ -3,7 +3,6 @@
 #include "WorldizerBinaryData.h"
 #include "../DSP/RayTracer.h"
 #include "../DSP/IRBuilder.h"
-#include "../DSP/CharacterLibrary.h"
 #include "../UI/RoomView2D.h"
 #include <cmath>
 
@@ -11,13 +10,6 @@ using namespace Worldizer;
 
 namespace
 {
-    // The room a fresh instance opens with, so inserting the plugin does something
-    // audible and representative rather than nothing. "hallway" is the archetypal
-    // worldizing space: obviously a real room, but moderate enough not to swamp the
-    // source. Change this one id to pick a different opening room; any directory name
-    // under Resources/Presets/ (minus the .wzpreset suffix) is valid.
-    const juce::String kDefaultPresetId { "hallway" };
-
     // Transparent output safety ceiling. Below the knee (~-1.5 dBFS) it is bit-exact
     // (returns the input unchanged) so it never colours normal-level material; above
     // the knee it soft-saturates and asymptotes to +-1.0, so convolution peaks / dense
@@ -113,12 +105,6 @@ WorldizerAudioProcessor::WorldizerAudioProcessor()
     bypassParam = dynamic_cast<juce::AudioParameterBool*> (apvts.getParameter ("bypass"));
     jassert (bypassParam != nullptr);
 
-    sourceCharParam = dynamic_cast<juce::AudioParameterChoice*> (apvts.getParameter ("sourceCharacter"));
-    micCharParam    = dynamic_cast<juce::AudioParameterChoice*> (apvts.getParameter ("micCharacter"));
-    jassert (sourceCharParam != nullptr && micCharParam != nullptr);
-    apvts.addParameterListener ("sourceCharacter", this);
-    apvts.addParameterListener ("micCharacter", this);
-
     presetManager = std::make_unique<PresetManager>();
     presetManager->rescan();
 
@@ -127,23 +113,12 @@ WorldizerAudioProcessor::WorldizerAudioProcessor()
     // Open on a real room. Without this a fresh instance has an empty Scene, so the ray
     // trace returns nothing, the IR degenerates to a single silent sample, and with mix
     // defaulting to 100% wet the plugin is simply silent on insert with no indication why.
-    //
-    // applyCharacterDefaults=false deliberately, matching the state-restore and
-    // prepareToPlay paths: a default load is not a user preset choice and must not push
-    // parameter changes to the host from a constructor. If a session is restored,
-    // setStateInformation runs after this and overrides it.
-    if (presetManager->hasPreset (kDefaultPresetId))
-        setCurrentPresetId (kDefaultPresetId, false);
-
-    startTimer (30); // message-thread poll for characterReloadNeeded (see parameterChanged)
+    // If a session is restored, setStateInformation runs after this and overrides it.
+    if (presetManager->hasPreset (kDefaultPreset))
+        setCurrentPresetId (kDefaultPreset);
 }
 
-WorldizerAudioProcessor::~WorldizerAudioProcessor()
-{
-    stopTimer();
-    apvts.removeParameterListener ("sourceCharacter", this);
-    apvts.removeParameterListener ("micCharacter", this);
-}
+WorldizerAudioProcessor::~WorldizerAudioProcessor() = default;
 
 //==============================================================================
 juce::AudioProcessorValueTreeState::ParameterLayout WorldizerAudioProcessor::createParameterLayout()
@@ -171,97 +146,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout WorldizerAudioProcessor::cre
         juce::AudioParameterFloatAttributes().withStringFromValueFunction (
             [] (float v, int) { return juce::String (v, 1) + " %"; })));
 
-    auto pctString = [] (float v, int) { return juce::String (v, 1) + " %"; };
-
-    // === Slice 5.5: source/mic character chain ===
-    layout.add (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "sourceCharacter", 1 }, "Speaker",
-        Worldizer::CharacterLibrary::speakerNames(), 0));
-
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "sourceDrive", 1 }, "Drive",
-        juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction (pctString)));
-
-    layout.add (std::make_unique<juce::AudioParameterChoice> (
-        juce::ParameterID { "micCharacter", 1 }, "Microphone",
-        Worldizer::CharacterLibrary::micNames(), 0));
-
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "micNoise", 1 }, "Self-Noise",
-        juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction (pctString)));
-
-    // === Slice 6: ambient bed level ===
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "ambientLevel", 1 }, "Ambient",
-        juce::NormalisableRange<float> (-60.0f, 0.0f, 0.1f), -20.0f,
-        juce::AudioParameterFloatAttributes().withStringFromValueFunction (
-            [] (float v, int) { return v <= -59.5f ? juce::String ("Off") : juce::String (v, 1) + " dB"; })));
-
     return layout;
 }
 
 //==============================================================================
-// === Character library loading (Slice 5.5) + ambient bed (Slice 6) ===
 
-void WorldizerAudioProcessor::parameterChanged (const juce::String&, float)
-{
-    // May fire on the audio thread (host automation) — a lock-free flag is all
-    // that is safe here. The 30 ms message-thread timer does the actual load.
-    characterReloadNeeded.store (true);
-}
-
-void WorldizerAudioProcessor::timerCallback()
-{
-    if (characterReloadNeeded.exchange (false))
-        loadCharactersFromParams();
-}
-
-void WorldizerAudioProcessor::loadSourceCharacterByIndex (int index)
-{
-    const auto& defs = Worldizer::CharacterLibrary::speakers();
-    juce::AudioBuffer<float> ir;
-    double sr = 48000.0;
-    if (index > 0 && index < (int) defs.size()
-        && Worldizer::CharacterLibrary::loadSpeakerIR (defs[(size_t) index].id, ir, sr))
-        sourceCharacter.setIR (std::move (ir), sr);
-    else
-        sourceCharacter.setNone();
-}
-
-void WorldizerAudioProcessor::loadMicCharacterByIndex (int index)
-{
-    const auto& defs = Worldizer::CharacterLibrary::mics();
-    juce::AudioBuffer<float> ir;
-    double sr = 48000.0;
-    if (index > 0 && index < (int) defs.size()
-        && Worldizer::CharacterLibrary::loadMicIR (defs[(size_t) index].id, ir, sr))
-        micCharacter.setIR (std::move (ir), sr);
-    else
-        micCharacter.setNone();
-}
-
-void WorldizerAudioProcessor::loadCharactersFromParams()
-{
-    loadSourceCharacterByIndex (sourceCharParam != nullptr ? sourceCharParam->getIndex() : 0);
-    loadMicCharacterByIndex    (micCharParam    != nullptr ? micCharParam->getIndex()    : 0);
-}
-
-void WorldizerAudioProcessor::loadAmbientBedById (const juce::String& bedId)
-{
-    juce::AudioBuffer<float> bed;
-    double sr = 48000.0;
-    if (bedId.isNotEmpty() && Worldizer::CharacterLibrary::loadRoomTone (bedId, bed, sr))
-        ambientBed.setSample (bed, sr);
-    else
-        ambientBed.clearSample();
-}
-
-void WorldizerAudioProcessor::auditionSourceCharacter (int index)    { loadSourceCharacterByIndex (index); }
-void WorldizerAudioProcessor::endSourceCharacterAudition()           { loadSourceCharacterByIndex (sourceCharParam != nullptr ? sourceCharParam->getIndex() : 0); }
-void WorldizerAudioProcessor::auditionMicCharacter (int index)       { loadMicCharacterByIndex (index); }
-void WorldizerAudioProcessor::endMicCharacterAudition()              { loadMicCharacterByIndex (micCharParam != nullptr ? micCharParam->getIndex() : 0); }
 
 //==============================================================================
 juce::String WorldizerAudioProcessor::sceneNameToPresetId (const juce::String& s)
@@ -295,7 +184,7 @@ std::optional<Worldizer::WzPresetIO::Loaded> WorldizerAudioProcessor::getCurrent
     return currentPresetMetadata;
 }
 
-void WorldizerAudioProcessor::setCurrentPresetId (const juce::String& presetId, bool applyCharacterDefaults)
+void WorldizerAudioProcessor::setCurrentPresetId (const juce::String& presetId)
 {
     if (presetManager == nullptr || ! presetManager->hasPreset (presetId))
     {
@@ -315,34 +204,11 @@ void WorldizerAudioProcessor::setCurrentPresetId (const juce::String& presetId, 
         const juce::ScopedLock sl (presetLock);
         currentPresetId = presetId;
         currentPresetMetadata = loaded->withoutIR();
-        currentAmbientBedId = loaded->ambientBed;
     }
     sceneRevision.fetch_add (1);
     // Fresh preset load => no uncommitted edits relative to its on-disk defaults.
     dirtyFlag.store (false);
     shellConverted.store (false);
-
-    // Ambient bed follows the preset (crossfades in the audio thread). Character
-    // defaults are only applied on USER preset selection — never on state restore
-    // or prepareToPlay re-apply, which must preserve the session's own choices.
-    loadAmbientBedById (loaded->ambientBed);
-    if (applyCharacterDefaults)
-    {
-        auto setChoice = [] (juce::AudioParameterChoice* param, int index)
-        {
-            if (param != nullptr && index >= 0)
-                param->setValueNotifyingHost (param->convertTo0to1 ((float) index));
-        };
-        if (loaded->defaultSourceCharacter.isNotEmpty())
-            setChoice (sourceCharParam, Worldizer::CharacterLibrary::speakerIndexForId (loaded->defaultSourceCharacter));
-        if (loaded->defaultMicCharacter.isNotEmpty())
-            setChoice (micCharParam, Worldizer::CharacterLibrary::micIndexForId (loaded->defaultMicCharacter));
-
-        if (loaded->ambientBed.isNotEmpty())
-            if (auto* p = apvts.getParameter ("ambientLevel"))
-                p->setValueNotifyingHost (p->getNormalisableRange().convertTo0to1 (
-                    juce::jlimit (-60.0f, 0.0f, loaded->ambientLevelDb)));
-    }
 
     // Seed the distance model from the preset's default source/mic spacing. The
     // attenuation REFERENCE is set to this default distance, so the preset plays at
@@ -391,6 +257,11 @@ void WorldizerAudioProcessor::setCurrentPresetId (const juce::String& presetId, 
 bool WorldizerAudioProcessor::isRendering() const noexcept
 {
     return renderThread != nullptr && renderThread->isRendering();
+}
+
+bool WorldizerAudioProcessor::isRenderIdle() const
+{
+    return renderThread == nullptr || renderThread->isIdle();
 }
 
 void WorldizerAudioProcessor::notifyCurrentPresetRenamed (const juce::String& oldId, const juce::String& newId,
@@ -486,24 +357,15 @@ bool WorldizerAudioProcessor::saveCurrentSceneAsPreset (const juce::String& pres
     const juce::String id = Worldizer::WzPresetIO::makeSafeId (presetName);
 
     const auto folder    = Worldizer::PresetManager::getUserPresetsFolder();
-    folder.createDirectory(); // lazily create the user library on first write
     const auto bundleDir = folder.getChildFile (id + ".wzpreset");
     if (bundleDir.exists() && ! overwriteExisting) { errorOut = "preset already exists"; return false; }
-    if (bundleDir.exists())
-        bundleDir.deleteRecursively();
 
-    // Snapshot the live scene + inherited bed/character assignments under lock.
+    // Snapshot the live scene under lock.
     Worldizer::Scene snapshot;
-    juce::String inheritedBed, inheritedSrcChar, inheritedMicChar;
-    float inheritedBedLevel = -20.0f;
     {
         const juce::ScopedLock sl (presetLock);
         if (! currentPresetMetadata.has_value()) { errorOut = "no current scene"; return false; }
-        snapshot          = currentPresetMetadata->scene;
-        inheritedBed      = currentPresetMetadata->ambientBed;
-        inheritedBedLevel = currentPresetMetadata->ambientLevelDb;
-        inheritedSrcChar  = currentPresetMetadata->defaultSourceCharacter;
-        inheritedMicChar  = currentPresetMetadata->defaultMicCharacter;
+        snapshot = currentPresetMetadata->scene;
     }
 
     // Refuse pathological geometry rather than freeze the UI on a synchronous
@@ -535,13 +397,6 @@ bool WorldizerAudioProcessor::saveCurrentSceneAsPreset (const juce::String& pres
     meta.description = description;
     meta.author      = "User";
     meta.tags        = tags;
-    // Inherit the source preset's bed/character assignments — without this, the
-    // room tone the user was hearing goes silent the moment they hit Save (the
-    // new preset would load with no bed).
-    meta.ambientBed             = inheritedBed;
-    meta.ambientLevelDb         = inheritedBedLevel;
-    meta.defaultSourceCharacter = inheritedSrcChar;
-    meta.defaultMicCharacter    = inheritedMicChar;
     meta.renderNumRays    = rt.numRays;
     meta.renderMaxBounces = rt.maxBounces;
     meta.renderSampleRate = 48000;
@@ -549,12 +404,46 @@ bool WorldizerAudioProcessor::saveCurrentSceneAsPreset (const juce::String& pres
     meta.renderedAt       = juce::Time::getCurrentTime().toISO8601 (true);
     meta.thumbnail        = Worldizer::renderSceneThumbnail (snapshot, 128, 128);
 
+    // Write the new bundle beside the old one first, and only replace the old one once the
+    // new one is complete (audit M3: Save used to delete the old preset before checking or
+    // writing anything, so a failed save lost it). The temp folders are named by a token only
+    // (a long preset id must not make the temp path longer than the final one), and the
+    // scanner never lists them: a folder not ending in ".wzpreset" is read as a category
+    // folder, and a bundle holds no .wzpreset children. If the process dies between the two
+    // moves, PresetManager puts a ".replaced-" bundle back on its next first scan.
+    folder.createDirectory(); // lazily create the user library on first write
+    const auto token     = juce::Uuid().toString();
+    const auto stagedDir = folder.getChildFile (Worldizer::PresetManager::stagingPrefix() + token);
     juce::String wErr;
-    if (! Worldizer::WzPresetIO::writeBundle (bundleDir, snapshot, ir, 48000.0, meta, wErr))
+    if (! Worldizer::WzPresetIO::writeBundle (stagedDir, snapshot, ir, 48000.0, meta, wErr))
     {
+        stagedDir.deleteRecursively();
         errorOut = "write failed: " + wErr;
         return false;
     }
+
+    const auto oldDir = folder.getChildFile (Worldizer::PresetManager::replacedPrefix() + token);
+    const bool hadOld = bundleDir.exists();
+    if (hadOld && ! bundleDir.moveFileTo (oldDir))
+    {
+        stagedDir.deleteRecursively();
+        errorOut = "could not replace the existing preset (it is unchanged)";
+        return false;
+    }
+    if (! stagedDir.moveFileTo (bundleDir))
+    {
+        stagedDir.deleteRecursively();
+        if (hadOld && ! oldDir.moveFileTo (bundleDir)) // put the old preset back
+        {
+            errorOut = "could not write the preset, and could not put the old one back: it is in "
+                     + oldDir.getFullPathName() + " (Worldizer restores it the next time it starts)";
+            return false;
+        }
+        errorOut = "could not write the preset (the old one is unchanged)";
+        return false;
+    }
+    if (hadOld)
+        oldDir.deleteRecursively();
 
     // Rescan + swap to the newly saved preset (loads its baked IR; clears dirty).
     presetManager->rescan();
@@ -611,8 +500,7 @@ bool WorldizerAudioProcessor::resetPositionsToPresetDefault()
         return false;
 
     // Restore the preset's designed source + mic array; keep the live scene's
-    // sector geometry (a drawn/edited room stays), and the characters/bed params
-    // are untouched (they're APVTS state, not scene state).
+    // sector geometry (a drawn/edited room stays).
     Worldizer::Scene edited = getCurrentScene();
     edited.getSource()   = def->scene.getSource();
     edited.getMicArray() = def->scene.getMicArray();
@@ -909,12 +797,6 @@ void WorldizerAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
 
     convolution.prepare (sampleRate, samplesPerBlock, numCh);
 
-    // Character chain + ambient bed (wet path; see processBlock chain order).
-    sourceCharacter.prepare (spec);
-    micCharacter.prepare (spec);
-    ambientBed.prepare (spec);
-    loadCharactersFromParams(); // convolvers were just reset to identity
-
     inputGain.prepare (spec);   inputGain.setRampDurationSeconds (0.02);
     outputGain.prepare (spec);  outputGain.setRampDurationSeconds (0.02);
     mixSmoothed.reset (sampleRate, 0.02);
@@ -923,6 +805,9 @@ void WorldizerAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
     dryDelay.prepare (spec);
     dryDelay.setMaximumDelayInSamples (8192);
     dryDelay.reset();
+    bypassDelay.prepare (spec);
+    bypassDelay.setMaximumDelayInSamples (8192);
+    bypassDelay.reset();
 
     // Wet-path pre-delay: enough for 1 s of time-of-flight at any sample rate.
     const int maxPreDelaySamples = juce::jmax (1, (int) (sampleRate * distanceModel.getSettings().maxDelaySeconds) + 4);
@@ -942,6 +827,7 @@ void WorldizerAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
 
     const int scratchLen = juce::jmax (samplesPerBlock, 8192);
     preparedCapacity = scratchLen;
+    preparedBlockSize = juce::jlimit (1, scratchLen, samplesPerBlock);
     dryScratch.setSize (numCh, scratchLen, false, false, true);
     bypassScratch.setSize (numCh, scratchLen, false, false, true);
     mixRamp.assign ((size_t) scratchLen, 0.0f);
@@ -960,9 +846,6 @@ void WorldizerAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
     inputGainValue   = apvts.getRawParameterValue ("inputGain");
     outputGainValue  = apvts.getRawParameterValue ("outputGain");
     mixValue         = apvts.getRawParameterValue ("mix");
-    sourceDriveValue = apvts.getRawParameterValue ("sourceDrive");
-    micNoiseValue    = apvts.getRawParameterValue ("micNoise");
-    ambientLevelValue = apvts.getRawParameterValue ("ambientLevel");
 
     // Instant first audio: the embedded default IR (direct when offline).
     loadEmbeddedDefaultIR (isNonRealtime());
@@ -979,27 +862,23 @@ void WorldizerAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBl
     //    and reseeds the distance model, silently wiping restored session edits
     //    and live drags (and making an offline bounce differ from what the user
     //    auditioned). Instead, re-arm the engine IR (loads attempted before
-    //    prepare were dropped by the engine's prepared gate) and reload the bed
-    //    (its pool and resample rate were just reset).
+    //    prepare were dropped by the engine's prepared gate).
     bool haveScene = false;
-    juce::String desired, bedId;
+    juce::String desired;
     {
         const juce::ScopedLock sl (presetLock);
         haveScene = currentPresetMetadata.has_value();
         desired   = currentPresetId;
-        bedId     = currentAmbientBedId;
     }
 
     const bool offline = isNonRealtime();
     if (! haveScene)
     {
-        setCurrentPresetId (desired, false); // keep the session's character/level choices
-                                             // (loads the room IR directly when offline)
+        setCurrentPresetId (desired); // loads the room IR directly when offline
     }
     else
     {
         rearmEngineForCurrentScene (offline);
-        loadAmbientBedById (bedId);
     }
 
     // Offline determinism: install every queued IR before the first real block so a
@@ -1098,12 +977,18 @@ void WorldizerAudioProcessor::warmUpChainOffline()
     // advance per block — so pump the whole chain on silence until everything is
     // live. ~48 short blocks with brief sleeps is far more than juce's loader
     // needs; negligible wall-clock, and it only happens on an offline render.
+    // Each round pumps about 8192 samples in host-sized chunks (never larger than the
+    // convolvers were prepared for), as the old single 8192-sample chunk did.
     const int numCh = juce::jmax (1, getTotalNumOutputChannels());
-    juce::AudioBuffer<float> silence (numCh, preparedCapacity);
+    juce::AudioBuffer<float> silence (numCh, preparedBlockSize);
+    const int chunksPerRound = (8192 + preparedBlockSize - 1) / preparedBlockSize;
     for (int i = 0; i < 48; ++i)
     {
-        silence.clear();
-        processChunk (silence);
+        for (int c = 0; c < chunksPerRound; ++c)
+        {
+            silence.clear();
+            processChunk (silence);
+        }
         juce::Thread::sleep (2);
     }
 }
@@ -1112,17 +997,18 @@ void WorldizerAudioProcessor::releaseResources()
 {
     prepared.store (false);
     convolution.reset();
-    sourceCharacter.reset();
-    micCharacter.reset();
-    ambientBed.reset();
 }
 
 bool WorldizerAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
-    if (layouts.getMainOutputChannelSet() != layouts.getMainInputChannelSet())
-        return false;
-
-    return layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+    // Mono in / mono out, mono in / stereo out, stereo in / stereo out (audit N7). A mono
+    // source into a stereo out is how a sound designer worldizes a mono effect into a stereo
+    // space: the input is copied to both sides before the chain. Stereo in / mono out is
+    // refused (the host's own downmix is the honest place for that).
+    const auto in  = layouts.getMainInputChannelSet();
+    const auto out = layouts.getMainOutputChannelSet();
+    const auto mono = juce::AudioChannelSet::mono(), stereo = juce::AudioChannelSet::stereo();
+    return (in == mono && out == mono) || (in == mono && out == stereo) || (in == stereo && out == stereo);
 }
 
 void WorldizerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -1135,8 +1021,16 @@ void WorldizerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     const int numSamples = buffer.getNumSamples();
     const int numCh      = buffer.getNumChannels();
 
-    for (int ch = getTotalNumInputChannels(); ch < getTotalNumOutputChannels(); ++ch)
-        buffer.clear (ch, 0, numSamples);
+    // Mono in, stereo out: the source is mono, so both sides start as the same signal (the
+    // stereo room then makes them differ). Any other extra output channel is cleared.
+    const int numIn = getTotalNumInputChannels();
+    for (int ch = numIn; ch < getTotalNumOutputChannels() && ch < numCh; ++ch)
+    {
+        if (numIn == 1)
+            buffer.copyFrom (ch, 0, buffer, 0, 0, numSamples);
+        else
+            buffer.clear (ch, 0, numSamples);
+    }
 
     // Built-in audition: inject the generated test signal (replacing the input)
     // over the whole buffer. It plays THROUGH the chain (and, when bypassed, dry),
@@ -1163,16 +1057,28 @@ void WorldizerAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
             activeTestSignal = -1;
     }
 
+    // Level meters + resting displays: what arrives (after an audition signal is injected).
+    float inPeak = 0.0f;
+    for (int ch = 0; ch < numCh; ++ch)
+        inPeak = juce::jmax (inPeak, buffer.getMagnitude (ch, 0, numSamples));
+    raisePeak (inputPeak, inPeak);
+
     // Slice the host buffer into chunks no larger than the prepared scratch
     // capacity, so no inner buffer ever has to grow on the audio thread even if a
     // host violates its own maximumBlockSize contract. Chunks are non-owning
     // views (no allocation).
-    for (int offset = 0; offset < numSamples; offset += preparedCapacity)
+    for (int offset = 0; offset < numSamples; offset += preparedBlockSize)
     {
-        const int n = juce::jmin (preparedCapacity, numSamples - offset);
+        const int n = juce::jmin (preparedBlockSize, numSamples - offset);
         juce::AudioBuffer<float> chunk (buffer.getArrayOfWritePointers(), numCh, offset, n);
         processChunk (chunk);
     }
+
+    float outPeak = 0.0f;
+    for (int ch = 0; ch < numCh; ++ch)
+        outPeak = juce::jmax (outPeak, buffer.getMagnitude (ch, 0, numSamples));
+    raisePeak (outputPeak, outPeak);
+    activity.notePeak (juce::jmax (inPeak, outPeak));
 }
 
 void WorldizerAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer)
@@ -1186,6 +1092,15 @@ void WorldizerAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer)
     // queued IR swaps are still consumed.
     for (int ch = 0; ch < numCh; ++ch)
         bypassScratch.copyFrom (ch, 0, buffer, ch, 0, numSamples);
+    // Latency-match the bypass reference too (usually zero -> skip), so bypassing never
+    // moves the track earlier than the delay the host compensates for.
+    if (currentDryDelaySamples > 0)
+    {
+        auto refBlock = juce::dsp::AudioBlock<float> (bypassScratch)
+                            .getSubsetChannelBlock (0, (size_t) numCh)
+                            .getSubBlock (0, (size_t) numSamples);
+        bypassDelay.process (juce::dsp::ProcessContextReplacing<float> (refBlock));
+    }
     bypassSmoothed.setTargetValue (bypassValue->load() >= 0.5f ? 1.0f : 0.0f);
 
     inputGain.setGainDecibels (inputGainValue->load());
@@ -1204,12 +1119,6 @@ void WorldizerAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer)
     // 2. Capture the dry signal (post input-gain, pre-convolution).
     for (int ch = 0; ch < numCh; ++ch)
         dryScratch.copyFrom (ch, 0, buffer, ch, 0, numSamples);
-
-    // 2b. Source (speaker) character: light drive + speaker IR. The reproducer
-    //     plays INTO the room, so this precedes the room convolution — order
-    //     matters because the drive stage is nonlinear.
-    sourceCharacter.setDrive (sourceDriveValue->load() * 0.01f);
-    sourceCharacter.process (block);
 
     // 3. Wet path: convolution in place.
     convolution.process (block);
@@ -1241,15 +1150,6 @@ void WorldizerAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer)
             w[i] *= attenRamp[(size_t) i];
     }
 
-    // 3c. Mic character: mic IR + optional self-noise floor. The mic hears the
-    //     room, so this ends the wet chain. Noise is added post-attenuation
-    //     (capsule/electronics noise does not scale with source distance) but IS
-    //     inside the wet/dry mix — deliberate: mix = "how much of the worldized
-    //     signal, capture chain included"; the bed (the SPACE's own tone) is the
-    //     one element that escapes the mix, below.
-    micCharacter.setSelfNoise (micNoiseValue->load() * 0.01f);
-    micCharacter.process (block);
-
     // 4. Dry path: latency-match to the convolver (usually zero -> skip).
     if (currentDryDelaySamples > 0)
     {
@@ -1272,15 +1172,6 @@ void WorldizerAudioProcessor::processChunk (juce::AudioBuffer<float>& buffer)
             const float m = mixRamp[(size_t) i];
             wet[i] = wet[i] * m + dry[i] * (1.0f - m);
         }
-    }
-
-    // 5b. Ambient bed: the space's own room tone, layered under the mix. Not
-    //     scaled by the mix knob (the bed belongs to the SPACE, not the wet/dry
-    //     blend of the source) but rides output gain + the safety ceiling.
-    {
-        const float bedDb = ambientLevelValue->load();
-        ambientBed.setLevel (bedDb <= -59.5f ? 0.0f : juce::Decibels::decibelsToGain (bedDb));
-        ambientBed.addToBuffer (buffer);
     }
 
     // 6. Output gain.
@@ -1322,6 +1213,7 @@ void WorldizerAudioProcessor::updateDryDelayToMatchConvolutionLatency()
     {
         currentDryDelaySamples = latency;
         dryDelay.setDelay (static_cast<float> (latency));
+        bypassDelay.setDelay (static_cast<float> (latency));
         setLatencySamples (latency);
     }
 }
@@ -1346,6 +1238,17 @@ void WorldizerAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
                            "cachedIRSampleRate", "cachedIRSignature", "cachedIRData",
                            "currentScene", "shellConverted" })
         state.removeProperty (p, nullptr);
+
+    // Same for parameters this version no longer has: replaceState() keeps a restored
+    // session's PARAM entries even when no parameter owns them (0.0.11 sessions carry the
+    // removed Speaker, Drive, Microphone, Self-Noise and Ambient values, WZ-32). Saving them
+    // again would carry them forever.
+    for (int i = state.getNumChildren(); --i >= 0;)
+    {
+        const auto child = state.getChild (i);
+        if (child.hasType ("PARAM") && apvts.getParameter (child["id"].toString()) == nullptr)
+            state.removeChild (i, nullptr);
+    }
 
     // Fetch the render thread's latest full render BEFORE taking presetLock
     // (each has its own lock; keep the ordering trivial).
@@ -1476,16 +1379,14 @@ void WorldizerAudioProcessor::setStateInformation (const void* data, int sizeInB
             {
                 juce::Logger::writeToLog ("State references missing preset '" + presetId
                                           + "'; falling back to " + kDefaultPreset);
-                setCurrentPresetId (kDefaultPreset, false);
+                setCurrentPresetId (kDefaultPreset);
                 presetId.clear();
             }
 
             if (presetId.isNotEmpty())
             {
-                // Load the baked IR at default geometry. false: apvts.replaceState
-                // above already restored the session's character/ambient choices —
-                // the preset's defaults must not clobber them.
-                setCurrentPresetId (presetId, false);
+                // Load the baked IR at default geometry.
+                setCurrentPresetId (presetId);
 
                 // Reconstruct the saved source + mic array onto the (default) live
                 // scene, then only re-render if it differs from the preset default

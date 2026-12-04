@@ -14,8 +14,36 @@
 
 namespace Worldizer
 {
+namespace
+{
+juce::File& userPresetsFolderOverride()
+{
+    static juce::File folder;
+    return folder;
+}
+
+std::function<bool (const juce::File&)>& trashFunctionOverride()
+{
+    static std::function<bool (const juce::File&)> fn;
+    return fn;
+}
+}
+
+void PresetManager::setTrashFunctionForTesting (std::function<bool (const juce::File&)> fn)
+{
+    trashFunctionOverride() = std::move (fn);
+}
+
+void PresetManager::setUserPresetsFolderForTesting (const juce::File& folder)
+{
+    userPresetsFolderOverride() = folder;
+}
+
 juce::File PresetManager::getUserPresetsFolder()
 {
+    if (userPresetsFolderOverride() != juce::File())
+        return userPresetsFolderOverride();
+
     auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
    #if JUCE_MAC
     // On macOS userApplicationDataDirectory is ~/Library; the convention is
@@ -37,6 +65,42 @@ juce::File PresetManager::getLegacyUserPresetsFolder()
              .getSiblingFile ("ZQSFX").getChildFile ("Worldizer").getChildFile ("Presets");
 }
 
+int PresetManager::recoverInterruptedSaves (const juce::File& folder)
+{
+    int restored = 0;
+    for (const auto& dir : folder.findChildFiles (juce::File::findDirectories, false, "*",
+                                                  juce::File::FollowSymlinks::no))
+    {
+        const auto name = dir.getFileName();
+        // Another host (a second DAW, Soundminer) may be in the middle of a save right now:
+        // a save takes well under a second, so only folders untouched for 10 minutes are
+        // treated as left over from a crash.
+        if ((name.startsWith (stagingPrefix()) || name.startsWith (replacedPrefix()))
+            && juce::Time::getCurrentTime() - dir.getLastModificationTime() < juce::RelativeTime::minutes (10))
+            continue;
+
+        if (name.startsWith (stagingPrefix()))
+        {
+            dir.deleteRecursively();
+        }
+        else if (name.startsWith (replacedPrefix()))
+        {
+            juce::String err;
+            const auto meta = WzPresetIO::readMetadataOnly (dir, err);
+            // A bundle does not store its id; Save As and Rename both derive it from the name.
+            const auto id = meta.has_value() && meta->name.isNotEmpty() ? WzPresetIO::makeSafeId (meta->name)
+                                                                        : juce::String();
+            const auto home = folder.getChildFile (id + ".wzpreset");
+            if (id.isNotEmpty() && ! home.exists() && dir.moveFileTo (home))
+                ++restored;
+            else if (id.isNotEmpty() && home.isDirectory())
+                dir.deleteRecursively(); // the save finished: the new version is in place
+            // unreadable metadata: leave it alone for a person to look at
+        }
+    }
+    return restored;
+}
+
 void PresetManager::rescan()
 {
     // Once per process, before the first user scan. Lives here rather than in
@@ -45,6 +109,7 @@ void PresetManager::rescan()
     std::call_once (migrateOnce, []
     {
         PresetMigration::migrateLegacyUserPresets (getLegacyUserPresetsFolder(), getUserPresetsFolder());
+        recoverInterruptedSaves (getUserPresetsFolder());
     });
 
     const juce::ScopedLock sl (lock);
@@ -168,6 +233,44 @@ bool PresetManager::isUserPreset (const juce::String& presetId) const
         if (e.id == presetId)
             return e.source != "embedded";
     return false;
+}
+
+bool PresetManager::deleteUserPreset (const juce::String& presetId, juce::String& errorOut)
+{
+    juce::File bundleDir;
+    {
+        const juce::ScopedLock sl (lock);
+        auto it = std::find_if (entries.begin(), entries.end(),
+                                [&] (const PresetEntry& e) { return e.id == presetId; });
+        if (it == entries.end())
+        {
+            errorOut = "Preset not found: " + presetId;
+            return false;
+        }
+        if (it->source == "embedded")
+        {
+            errorOut = "Factory presets cannot be deleted.";
+            return false;
+        }
+        bundleDir = juce::File (it->source);
+    }
+
+    if (! bundleDir.isDirectory() || ! bundleDir.getFileName().endsWithIgnoreCase (".wzpreset"))
+    {
+        errorOut = "Preset folder not found on disk: " + bundleDir.getFullPathName();
+        return false;
+    }
+
+    // To the Trash, never a hard delete: a wrong click is recoverable from Finder.
+    const bool trashed = trashFunctionOverride() ? trashFunctionOverride() (bundleDir) : bundleDir.moveToTrash();
+    if (! trashed)
+    {
+        errorOut = "Could not move the preset to the Trash: " + bundleDir.getFullPathName();
+        return false;
+    }
+
+    rescan();
+    return true;
 }
 
 bool PresetManager::renameUserPreset (const juce::String& presetId, const juce::String& newDisplayName,

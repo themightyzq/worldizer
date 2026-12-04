@@ -15,12 +15,14 @@
          "host" thread that parks the audio thread and calls reset() / prepare()
          the way releaseResources / prepareToPlay do. Afterwards the engine must
          still load and play a known IR.
-      2. Character stage storm: SourceCharacter::setIR from two threads (the
-         message-thread timer and a host thread in prepareToPlay) plus host
-         prepare / reset, with audio running.
+      (2. was the speaker-character storm; that stage was removed with the
+         speaker, mic and room-tone layers, WZ-32.)
       3. Host stops processing: with an unconsumed swap queued, a scene render
          must still finish and clear the "rendering..." indicator, and the latest
          requested IR must be the one that plays once audio resumes.
+      4. Plugin closes mid-trace: destroying the RenderThread, or drain() from
+         prepareToPlay, must take under a quarter of an uninterrupted full-quality
+         render, both at the start of the trace and 70% into it (WZ-11).
 
     The storms are probabilistic (see the report numbers in the run log); the
     fixed engine must survive the whole run. The test uses only the API the
@@ -29,12 +31,14 @@
 */
 #include <JuceHeader.h>
 #include <atomic>
+#include <memory>
 #include <chrono>
 #include <thread>
 #include <vector>
 #include "../Source/DSP/ConvolutionEngine.h"
-#include "../Source/DSP/SourceCharacter.h"
 #include "../Source/Plugin/RenderThread.h"
+#include "../Source/DSP/RayTracer.h"
+#include "../Source/DSP/IRBuilder.h"
 #include "../Source/Model/TestScenes.h"
 
 using namespace Worldizer;
@@ -245,73 +249,6 @@ void roomEngineStorm (double seconds, int numLoaders)
 }
 
 //==============================================================================
-void characterStorm (double seconds)
-{
-    std::cout << "\n[2] SourceCharacter: setIR from two threads + host prepare/reset + audio, "
-              << seconds << " s" << std::endl;
-
-    SourceCharacter character;
-    const juce::dsp::ProcessSpec spec { 48000.0, 512, 2 };
-    character.prepare (spec);
-
-    AudioGate gate;
-    std::atomic<int> sets { 0 }, cycles { 0 };
-
-    std::thread audio ([&]
-    {
-        juce::AudioBuffer<float> buf (2, 512);
-        juce::Random rng (4);
-        while (gate.waitIfPaused())
-        {
-            fillNoise (buf, rng);
-            juce::dsp::AudioBlock<float> ab (buf);
-            character.process (ab);
-        }
-    });
-
-    // Stand-ins for the message-thread character reload (timer) and the host
-    // thread's loadCharactersFromParams() in prepareToPlay.
-    auto setter = [&] (int seed)
-    {
-        juce::Random rng (seed);
-        while (! gate.stop.load())
-        {
-            if (rng.nextInt (4) == 0)
-                character.setNone();
-            else
-                character.setIR (twoTapIR (8 + rng.nextInt (120)), 48000.0);
-            ++sets;
-            // Brief gap so the host thread can win pendingLock (the lock is not
-            // fair); the message-thread timer it stands in for runs every 15 ms.
-            std::this_thread::sleep_for (std::chrono::microseconds (50));
-        }
-    };
-    std::thread setterA (setter, 5), setterB (setter, 6);
-
-    std::thread host ([&]
-    {
-        while (! gate.stop.load())
-        {
-            std::this_thread::sleep_for (std::chrono::milliseconds (3));
-            gate.whileParked ([&]
-            {
-                character.reset();
-                character.prepare (spec);
-            });
-            ++cycles;
-        }
-    });
-
-    runStorm (seconds, cycles, 30);
-    gate.stop.store (true);
-    audio.join(); setterA.join(); setterB.join(); host.join();
-
-    std::cout << "  setIR/setNone calls " << sets.load() << ", host cycles " << cycles.load() << std::endl;
-    check (true, "no abort with character loads racing host prepare/reset");
-    check (sets.load() > 100 && cycles.load() >= 10, "the storm actually exercised loads and host cycles");
-}
-
-//==============================================================================
 void hostStopsProcessing()
 {
     std::cout << "\n[3] Host not calling processBlock: render completes, latest IR wins" << std::endl;
@@ -354,13 +291,111 @@ void hostStopsProcessing()
            + juce::String (r[40] / juce::jmax (1.0e-6f, std::abs (r[0])), 3) + ", r[90]/r[0]="
            + juce::String (r[90] / juce::jmax (1.0e-6f, std::abs (r[0])), 3) + ")");
 }
+//==============================================================================
+// Starts a full-quality scene trace on a fresh RenderThread and returns once the
+// trace is under way (the "rendering..." flag is up).
+std::unique_ptr<RenderThread> startLongTrace (ConvolutionEngine& engine)
+{
+    auto rt = std::make_unique<RenderThread> (engine);
+    RenderThread::Job job;
+    job.scene = TestScenes::gymnasium();
+    job.quality = RenderThread::Job::Quality::Full;
+    rt->requestRender (job);
+
+    const auto t0 = Clock::now();
+    while (! rt->isRendering() && secondsSince (t0) < 5.0)
+        std::this_thread::sleep_for (std::chrono::microseconds (200));
+    return rt;
+}
+
+void stopDuringTrace()
+{
+    std::cout << "\n[4] Closing the plugin mid-trace stops the render thread promptly" << std::endl;
+
+    ConvolutionEngine engine;
+    engine.prepare (48000.0, 512, 2);
+
+    // Where a full render's time goes: the trace can stop early, the IR build after it cannot.
+    double traceOnlySeconds = 0.0;
+    {
+        RayTracer::Settings rs;
+        rs.numRays = 50000; rs.maxBounces = 32; rs.randomSeed = 12345;   // RenderThread's Full settings
+        auto t0 = Clock::now();
+        const auto result = RayTracer().trace (TestScenes::gymnasium(), rs, 48000);
+        traceOnlySeconds = secondsSince (t0);
+        const double traceMs = traceOnlySeconds * 1000.0;
+        IRBuilder::Settings is; is.sampleRate = 48000; is.synthesizeLateTail = true;
+        t0 = Clock::now();
+        const auto ir = IRBuilder().build (result, is);
+        std::cout << "  (gymnasium full render: trace " << juce::String (traceMs, 1) << " ms, IR build "
+                  << juce::String (secondsSince (t0) * 1000.0, 1) << " ms, " << ir.getNumSamples() << " samples)" << std::endl;
+    }
+
+    // Reference: how long one full render of this scene keeps the thread busy when left alone.
+    double referenceSeconds = 0.0;
+    {
+        auto rt = startLongTrace (engine);
+        const auto t0 = Clock::now();
+        while (rt->isRendering() && secondsSince (t0) < 30.0)
+            std::this_thread::sleep_for (std::chrono::milliseconds (1));
+        referenceSeconds = secondsSince (t0);
+    }
+    std::cout << "  (an uninterrupted render takes " << juce::String (referenceSeconds * 1000.0, 1) << " ms)" << std::endl;
+
+    // Stopping must take a small fraction of the render. The limit is relative so a faster
+    // build (real Release, a faster machine) cannot make the check flaky. Below 40 ms of
+    // reference work an interruption cannot be told apart from a finished render, so that is
+    // a FAILURE, not a skip: a skipped check would pass with the stop check removed.
+    // (Measured 2026-11-11: ~175 ms here, arm64 -O3.)
+    check (referenceSeconds >= 0.04,
+           "the reference render (" + juce::String (referenceSeconds * 1000.0, 1)
+               + " ms) is long enough to measure an interruption (40 ms floor; use a heavier scene if not)");
+    if (referenceSeconds < 0.04)
+        return;
+    const double limit = referenceSeconds / 4.0;
+    const auto limitText = " (limit " + juce::String (limit * 1000.0, 1) + " ms, a quarter of the render)";
+
+    // Destroy the thread (what the processor's destructor does) at the start of a trace...
+    {
+        auto rt = startLongTrace (engine);
+        check (rt->isRendering(), "trace in progress before the plugin closes");
+        const auto t0 = Clock::now();
+        rt.reset();
+        const double stopSeconds = secondsSince (t0);
+        check (stopSeconds < limit, "closing at the start of the trace took "
+                                        + juce::String (stopSeconds * 1000.0, 1) + " ms" + limitText);
+    }
+
+    // ...and late in it: 70% of the measured trace time, so the stop still lands inside the
+    // trace (the IR build after it cannot be interrupted and is not what this checks).
+    {
+        auto rt = startLongTrace (engine);
+        check (rt->isRendering(), "trace in progress before the late close");
+        std::this_thread::sleep_for (std::chrono::duration<double> (traceOnlySeconds * 0.7));
+        const auto t0 = Clock::now();
+        rt.reset();
+        const double stopSeconds = secondsSince (t0);
+        check (stopSeconds < limit, "closing 70% into the trace took "
+                                        + juce::String (stopSeconds * 1000.0, 1) + " ms" + limitText);
+    }
+
+    // drain() (prepareToPlay) must not wait out the trace either.
+    {
+        auto rt = startLongTrace (engine);
+        check (rt->isRendering(), "trace in progress before drain()");
+        const auto t0 = Clock::now();
+        rt->drain();
+        const double drainSeconds = secondsSince (t0);
+        check (drainSeconds < limit, "drain() returned in " + juce::String (drainSeconds * 1000.0, 1) + " ms" + limitText);
+        check (! rt->isRendering(), "\"rendering...\" flag is down after an aborted trace");
+        check (rt->getLastFullRender().ir.getNumSamples() == 0,
+               "an aborted trace does not leave a half-finished IR in the render cache");
+    }
+}
 } // namespace
 
 int main (int argc, char* argv[])
 {
-    // SourceCharacter is a juce::Timer; a MessageManager must exist (its
-    // callbacks are never dispatched here, which is fine: the test drives the
-    // pending-slot flush through setIR itself).
     juce::ScopedJuceInitialiser_GUI juceInit;
 
     // Optional: [seconds] [room loaders] [parts, e.g. "13"]. One room loader +
@@ -368,11 +403,11 @@ int main (int argc, char* argv[])
     // releaseResources/prepareToPlay case.
     const double seconds = argc > 1 ? juce::String (argv[1]).getDoubleValue() : 3.0;
     const int roomLoaders = argc > 2 ? juce::jlimit (1, 4, juce::String (argv[2]).getIntValue()) : 2;
-    const juce::String parts = argc > 3 ? juce::String (argv[3]) : juce::String ("123");
+    const juce::String parts = argc > 3 ? juce::String (argv[3]) : juce::String ("134");
 
     if (parts.containsChar ('1')) roomEngineStorm (seconds, roomLoaders);
-    if (parts.containsChar ('2')) characterStorm (seconds);
     if (parts.containsChar ('3')) hostStopsProcessing();
+    if (parts.containsChar ('4')) stopDuringTrace();
 
     std::cout << (failures == 0 ? "\nALL PASS\n" : "\n" + juce::String (failures) + " FAILURES\n");
     return failures == 0 ? 0 : 1;

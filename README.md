@@ -8,42 +8,40 @@ parameters, you place a source and a microphone in a room drawn in a 2D top-down
 editor, and a geometric acoustics engine computes how the sound actually travels.
 Built with JUCE for macOS, Windows, and Linux.
 
-Worldizer supports two ways of working. Murch mode places dialogue or effects
-believably in a space, where distance is the main cue and room tone and source/mic
-choice do the rest. Burtt mode treats the speaker and the space as creative
-instruments, pushing extreme reproducers and impossible geometries into sounds that
-never existed. Both share the same acoustics engine.
+Worldizer is built for two ways of working. These are approaches, not a switch in the
+plugin: the same controls serve both. In the spirit of Murch, you place dialogue or
+effects believably in a space, where distance and the mic's placement are the main
+cues. In the spirit of Burtt, you treat the space as a creative instrument, pushing
+impossible geometries into sounds that never existed.
 
 Mics can be omnidirectional or shotgun, and you can choose a single mic, a coincident
 stereo XY pair, or a spaced pair, the last two producing a genuine stereo impulse
 response. The geometry editor lets you draw your own space vertex by vertex, set floor
 and ceiling heights and per-surface materials, and hear the space update live as you
-edit. You can pick the reproducer the sound plays through (telephone handset, guitar
-cab, megaphone, transistor radio) and the microphone that captures the room (ribbon,
-stage dynamic, carbon button, contact mic), add speaker drive and mic self-noise, and
-layer a looped ambient room-tone bed (HVAC, city rumble, fluorescent buzz) under the
-worldized signal. 25 rooms ship as presets, from a closet and a tiled bathroom to a
-cathedral and a canyon, alongside a 20-material acoustic library with published
-absorption data.
+edit. Worldizer adds no sound of its own: with nothing playing, it is silent. 25 rooms
+ship as presets, from a closet and a tiled bathroom to a
+cathedral and a canyon, alongside a 20-material acoustic library whose absorption
+figures are approximations modelled on published architectural-acoustics tables.
 
 ## Screenshot
 
 ![Worldizer browse mode](Docs/images/screenshot.png)
 
-Browse mode: the preset browser with top-down thumbnails, the room view with a
-draggable source and mic, the gain/mix/audition row, the mic array row, and the
-character row for speaker and mic picks plus the ambient bed level.
+Browse mode: the preset browser with top-down thumbnails and Prev / Next, Rename,
+Delete and Save As, the room view with a draggable source and mic, the gain/mix/audition
+row with the IN and OUT meters, and the mic array row.
 
 ## Install
 
-Version 0.0.11. Binary releases are available for download from the
+This source tree is version 0.0.12 (changes in `CHANGELOG.md`). The newest published
+download is the
 [v0.0.11 release](https://github.com/themightyzq/worldizer/releases/tag/v0.0.11)
 (Worldizer-VST3-macOS.zip, Worldizer-macOS-AU-Standalone.zip, Worldizer-VST3-Windows.zip,
 Worldizer-VST3-Linux.zip). The built plugin is unsigned, so on macOS the first launch
 needs right-click, Open.
 
-The v0.0.8 downloads were built without the preset rooms and the speaker, mic and
-room-tone files, so their preset browser is empty. v0.0.9 and later include them.
+The v0.0.8 downloads were built without the preset rooms, so their preset browser is
+empty. v0.0.9 and later include them.
 
 Alternatively, build from source (below).
 
@@ -53,9 +51,41 @@ Alternatively, build from source (below).
 2. Drag the source and the microphone into position in the top-down view.
 3. Choose a mic pattern (omni, shotgun, stereo XY, or spaced pair) and, if shotgun,
    rotate it toward or away from the source.
-4. Pick a speaker character and a mic character, and dial in Drive and Noise.
-5. Optionally add an ambient room-tone bed and set its level.
-6. Adjust gain, mix, and audition to hear the worldized result against the dry signal.
+4. Adjust gain, mix, and audition to hear the worldized result against the dry signal.
+   The IN and OUT meters show the level going in and coming out.
+
+Prev and Next step through the presets. Your own presets can be renamed or deleted
+(Delete moves them to the Trash). Right-click any knob to type an exact value or reset
+it; double-click also resets it. Click the ZQ SFX mark for the About box: version, the
+delay Worldizer reports to your host, credits, and the update notice. Worldizer works on
+stereo tracks and on mono tracks (mono out, or mono in to stereo out).
+
+## Known limitations
+
+For 0.0.12. "Measured" numbers come from the test suite; "computed" ones from the
+distance model's constants.
+
+- **Delay reported to the host: 0 samples** at 44.1, 48 and 96 kHz and every block size
+  from 64 to 1024 (measured by `ProcessorAudioTest`). Host bypass keeps the same timing.
+- **The worldized sound arrives later than the dry sound, on purpose** (computed). It is
+  delayed by the travel time from source to mic: about 2.2 ms per metre of spacing (the full speed
+  of sound gives 2.9 ms; Worldizer uses 76 % of it, for less slap), up to 1 second. The
+  default room (hallway, 12 m) adds about 27 ms. This is part of the effect, so it is
+  not reported to the host; at 100 % Mix the whole output is that much later. Move the
+  source and mic closer for less.
+- **Rooms with more than 4000 surfaces are refused** (render and save), and a room's
+  response is cut at 6 seconds. Rooms are rendered at 48 kHz and resampled to the
+  session rate.
+- **Mono track with a stereo mic pair:** on a mono output, Stereo XY and Spaced Pair play
+  the left mic only. Stereo in / mono out is not offered.
+- **Sessions saved with 0.0.11 or earlier** open with their room, positions, gain and
+  mix intact; their Speaker, Drive, Microphone, Self-Noise and Ambient settings are
+  dropped, because those layers were removed in 0.0.12 (see `CHANGELOG.md`). Automation
+  on those five controls no longer does anything.
+- **Undo (Cmd+Z) covers room-shape edits only,** not knob moves or preset changes.
+- **User presets live in** `~/Library/Application Support/ZQ SFX/Worldizer/Presets/`
+  (see below), not the ZQ SFX shared preset folder other products use.
+- **Pro Tools is not supported and will not be** (it needs AAX, which is not built).
 
 ## Build from source
 
@@ -70,9 +100,8 @@ git submodule update --init --recursive
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 
-# First-time setup only: bake the shipped assets and presets, then rebuild to embed
-# them. A fresh checkout builds fine without this step, it just has no libraries yet.
-./build/BakeAssets_artefacts/Release/BakeAssets
+# First-time setup only: bake the shipped presets, then rebuild to embed them. A fresh
+# checkout builds fine without this step, it just has no preset rooms yet.
 ./build/BakePresets_artefacts/Release/BakePresets
 cmake --build build --config Release
 ```
@@ -80,8 +109,8 @@ cmake --build build --config Release
 Built artefacts land in `build/Worldizer_artefacts/Release/`. The build also copies the
 VST3 and AU bundles into your user plug-in folders.
 
-The bake step generates the shipped presets, speaker/mic character impulse responses,
-and ambient room-tone beds from in-repo definitions and embeds them into the plugin.
+The bake step renders the shipped preset rooms from in-repo definitions and embeds them
+into the plugin.
 They are not committed to the repo, so a fresh checkout needs the bake step once;
 rebuilds after that pick them up automatically.
 

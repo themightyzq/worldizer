@@ -16,7 +16,7 @@
 //
 // Determinism: nothing here ever pumps JUCE's message loop (no runDispatchLoop), so the
 // editor's 10 Hz juce::Timer (WorldizerAudioProcessorEditor::timerCallback, driving the
-// rendering indicator / character-picker sync / out-of-band scene refresh) never actually
+// rendering indicator / out-of-band scene refresh) never actually
 // fires -- JUCE dispatches timer callbacks through the message queue, not directly from its
 // background timer thread. The snapshot is taken immediately after construction, before any
 // timer tick, which is what makes two successive renders of unchanged code byte-identical.
@@ -32,11 +32,18 @@ int main (int argc, char** argv)
 {
     if (argc < 2)
     {
-        std::cerr << "usage: worldizer_ui_snapshot <out.png> [scale] [width height]\n";
+        std::cerr << "usage: worldizer_ui_snapshot <out.png> [scale] [width height] [--about]\n";
         return 2;
     }
 
+    // --about is a trailing flag: strip it before the positional arguments are read.
+    const bool about = juce::String (argv[argc - 1]) == "--about"; // the House About box open over the editor
+    if (about)
+        --argc;
+
     juce::ScopedJuceInitialiser_GUI gui;
+    // A snapshot must not fetch the Hub's version file or write to the shared Updates folder.
+    WorldizerAudioProcessorEditor::updateCheckAllowed() = false;
     const juce::File out = juce::File::getCurrentWorkingDirectory().getChildFile (juce::String (argv[1]));
     const float scale = argc > 2 ? juce::String (argv[2]).getFloatValue() : 2.0f;
 
@@ -56,6 +63,17 @@ int main (int argc, char** argv)
         const int h = juce::String (argv[4]).getIntValue();
         editor->setSize (w, h); // within setResizeLimits(kMinWindowWidth/Height, kMax...)
     }
+
+    if (about)
+        if (auto* logo = [&]() -> juce::Button*
+            {
+                for (auto* c : editor->getChildren())
+                    if (auto* l = dynamic_cast<zqsfx::ui::LogoMark*> (c))
+                        return l;
+                return nullptr;
+            }())
+            if (logo->onClick)
+                logo->onClick();
 
     // Rendered immediately after construction (and any explicit resize above) -- before any
     // dispatch loop runs and before the editor's startTimerHz(10) can ever fire a callback.

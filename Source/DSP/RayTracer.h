@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include <array>
+#include <functional>
 #include <vector>
 #include "../Model/Scene.h"
 #include "../Model/MicArray.h"
@@ -72,13 +73,26 @@ public:
 
         std::vector<int> hitCountPerMic;
 
+        // True when shouldAbort() stopped the trace early: the histograms are
+        // partial and must not be built into an IR.
+        bool aborted = false;
+
         int getNumMics() const noexcept { return (int) histogramsPerMic.size(); }
     };
 
     RayTracer() = default;
 
-    /** Runs the trace. Pure: same scene + settings + seed => identical result. */
-    Result trace (const Scene& scene, const Settings& settings, int sampleRate = 48000) const;
+    /** Runs the trace. Pure: same scene + settings + seed => identical result
+        (unless aborted: a partial result depends on when shouldAbort fired).
+
+        shouldAbort (optional) is polled every kAbortCheckInterval rays; when it
+        returns true the trace stops and the result comes back with aborted = true.
+        It lets a caller's thread shut down without waiting out a full trace. */
+    Result trace (const Scene& scene, const Settings& settings, int sampleRate = 48000,
+                  const std::function<bool()>& shouldAbort = {}) const;
+
+    /** Rays traced between shouldAbort() polls (a full trace is 50,000 rays). */
+    static constexpr int kAbortCheckInterval = 64;
 
 private:
     void traceRay (const std::vector<Brush>& brushes,

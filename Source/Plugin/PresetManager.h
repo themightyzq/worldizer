@@ -27,6 +27,11 @@ public:
         ~/Library/Application Support/ZQ SFX/Worldizer/Presets/ */
     static juce::File getUserPresetsFolder();
 
+    /** Tests only: point the user presets folder somewhere else (a temp folder), so a test
+        never reads, writes or deletes the user's real presets. An empty File restores the
+        real folder. Set before any PresetManager scans. */
+    static void setUserPresetsFolderForTesting (const juce::File& folder);
+
     /** Where user presets lived before the company folder was renamed from
         "ZQSFX". The first rescan() copies anything found there across. */
     static juce::File getLegacyUserPresetsFolder();
@@ -61,6 +66,29 @@ public:
         currently-loaded-preset id if it was tracking presetId. */
     bool renameUserPreset (const juce::String& presetId, const juce::String& newDisplayName,
                            juce::String& newIdOut, juce::String& errorOut);
+
+    /** Deletes a USER preset by moving its `.wzpreset` folder to the Trash (recoverable),
+        then rescans. Factory presets and unknown ids fail without touching disk; so does a
+        Trash move that fails (nothing is ever hard-deleted). Message thread; file I/O. */
+    bool deleteUserPreset (const juce::String& presetId, juce::String& errorOut);
+
+    /** Tests only: replace "move to the Trash" (so a test neither litters the user's Trash nor
+        depends on it). Return false to simulate a Trash that refuses. Null restores the Trash. */
+    static void setTrashFunctionForTesting (std::function<bool (const juce::File&)> fn);
+
+    /** Name prefixes of the temp folders a safe save uses inside the user folder:
+        "<staging><token>" holds the new bundle while it is written, "<replaced><token>" the old
+        one while the new one moves in. */
+    static juce::String stagingPrefix()  { return ".saving-"; }
+    static juce::String replacedPrefix() { return ".replaced-"; }
+
+    /** Repairs what an interrupted save can leave in `folder`: a ".replaced-" bundle whose
+        preset no longer exists is moved back (its id is makeSafeId of the name in its metadata), any other
+        ".replaced-" one is deleted (the new version is in place), and ".saving-" folders are
+        deleted. Folders modified in the last 10 minutes are left alone: another host may be
+        mid-save. Runs once per process before the first user scan. Returns the number of
+        bundles put back. */
+    static int recoverInterruptedSaves (const juce::File& folder);
 
 private:
     struct PresetEntry

@@ -15,13 +15,15 @@ namespace Worldizer
     // Version
     constexpr int  kVersionMajor       = 0;
     constexpr int  kVersionMinor       = 0;
-    constexpr int  kVersionPatch       = 11;
-    constexpr auto kVersionString      = "0.0.11";
+    constexpr int  kVersionPatch       = 12;
+    constexpr auto kVersionString      = "0.0.12";
+    // Key in the Hub's version file (ZQSFX_AudioTools/installer/products.txt) for the Update notice.
+    constexpr auto kUpdateProductId    = "worldizer";
 
     // Window
     constexpr int  kDefaultWindowWidth  = 900;
-    constexpr int  kDefaultWindowHeight = 760;  // +56 over Slice 5 for the character/ambient row
-    constexpr int  kMinWindowWidth      = 760;  // keeps the character row (speaker/mic/ambient) fully visible
+    constexpr int  kDefaultWindowHeight = 760;
+    constexpr int  kMinWindowWidth      = 760;  // keeps the gain row and the mic row fully visible
     constexpr int  kMinWindowHeight     = 610;
     constexpr int  kMaxWindowWidth      = 1400;
     constexpr int  kMaxWindowHeight     = 1060;

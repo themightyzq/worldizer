@@ -53,6 +53,12 @@ public:
 
     bool isRendering() const noexcept { return rendering.load(); }
 
+    /** True when no job is queued or running: every requested render or IR load has
+        been handed to the engine. Unlike isRendering() (the trace indicator, raised
+        only once the thread picks the job up), this is false from the moment a job
+        is requested, so waiting on it cannot end before the job starts. */
+    bool isIdle() const;
+
     /** Copy of the most recent FULL-quality scene render (empty if none yet).
         Used to cache the edited-scene IR in plugin state so a session restore
         never re-renders (Soundminer requirement). Thread-safe. */
@@ -75,8 +81,9 @@ public:
         no job aimed at the old configuration lands afterwards (the engine's own
         lock already keeps a load from overlapping prepare/reset).
         The abort also covers a hand-off retrying against a crossfade that
-        cannot finish because audio is stopped. Worst case blocks for the
-        remainder of an in-flight trace (~0.2 s full quality). */
+        cannot finish because audio is stopped, and stops an in-flight trace
+        within RayTracer::kAbortCheckInterval rays (the trace is discarded).
+        Worst case blocks for the IR build of a trace that had already finished. */
     void drain();
 
 private:

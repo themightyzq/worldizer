@@ -3,11 +3,9 @@
 #include <JuceHeader.h>
 #include <array>
 #include <optional>
+#include <zqsfx_ui/zqsfx_ui.h> // ActivityFlag (resting displays)
 #include "../DSP/ConvolutionEngine.h"
 #include "../DSP/DistanceModel.h"
-#include "../DSP/SourceCharacter.h"
-#include "../DSP/MicCharacter.h"
-#include "../DSP/AmbientBed.h"
 #include "RenderThread.h"
 #include "PresetManager.h"
 #include "../Shared/Constants.h"
@@ -21,9 +19,7 @@
     path and trimmed by input/output gain. A pre-baked default IR is embedded so the
     first audio is available immediately on cold start.
 */
-class WorldizerAudioProcessor : public juce::AudioProcessor,
-                                private juce::AudioProcessorValueTreeState::Listener,
-                                private juce::Timer
+class WorldizerAudioProcessor : public juce::AudioProcessor
 {
 public:
     WorldizerAudioProcessor();
@@ -67,16 +63,16 @@ public:
     //==============================================================================
     // === Preset selection (presets are .wzpreset bundles loaded by PresetManager) ===
     juce::String getCurrentPresetId() const;
-    /** Loads a preset. applyCharacterDefaults=true (a USER selection) also applies
-        the preset's default source/mic characters and ambient level; false (state
-        restore / prepareToPlay re-apply) leaves those parameters untouched so a
-        restored session keeps the user's own choices. */
-    void         setCurrentPresetId (const juce::String& presetId, bool applyCharacterDefaults = true);
+    /** Loads a preset (its room geometry, baked IR and default source/mic spacing). */
+    void         setCurrentPresetId (const juce::String& presetId);
     juce::StringArray getAvailablePresetIds() const;
     juce::Array<Worldizer::WzPresetIO::Loaded> getAvailablePresetMetadata() const;
     Worldizer::PresetManager& getPresetManager() noexcept { return *presetManager; }
     std::optional<Worldizer::WzPresetIO::Loaded> getCurrentPresetMetadata() const;
     bool isRendering() const noexcept;
+    /** True when no room render or IR load is queued or running (see RenderThread::isIdle).
+        Wait on this, not on isRendering(), to know a requested room is in the engine. */
+    bool isRenderIdle() const;
 
     // === Live scene editing (Slice 4 / 5) ===
     // All of these mutate the current (ephemeral) scene and re-render the IR
@@ -93,8 +89,7 @@ public:
     void applyEditedSceneNoRender (const Worldizer::Scene& scene);
 
     /** Reverts the source + mic array to the current preset's on-disk defaults
-        (keeps the chosen characters / ambient level and any drawn sector
-        geometry). Returns false if there's nothing to revert. Message thread. */
+        (keeps any drawn sector geometry). Returns false if there's nothing to revert. Message thread. */
     bool resetPositionsToPresetDefault();
 
     /** Returns a copy of the live scene (source + mic array + geometry). */
@@ -193,16 +188,6 @@ public:
     [[deprecated ("Use getCurrentPresetId")]] juce::String getCurrentSceneName() const;
     [[deprecated ("Use setCurrentPresetId")]] void setCurrentSceneName (const juce::String& sceneName);
 
-    // === Source / mic character library (Slice 5.5) ===
-    // Selection is the "sourceCharacter"/"micCharacter" choice parameters (indices
-    // into CharacterLibrary::speakers()/mics()). Audition-on-hover loads an IR
-    // directly WITHOUT touching the parameter; ending the audition restores the
-    // committed selection. All message-thread.
-    void auditionSourceCharacter (int index);
-    void endSourceCharacterAudition();
-    void auditionMicCharacter (int index);
-    void endMicCharacterAudition();
-
     // === Built-in audition test signals ===
     /** Triggers a built-in dry test signal to play once through the worldizing
         chain (so a scene can be auditioned without host content). Index matches
@@ -243,19 +228,6 @@ private:
         wrong IR. Blocking here is safe: no audio thread runs during prepareToPlay. */
     void warmUpChainOffline();
 
-    // Character / ambient-bed loading (message thread). Parameter changes can
-    // arrive on ANY thread including the audio thread (host automation), so
-    // parameterChanged only sets a lock-free flag; a message-thread timer polls
-    // it and does the (allocating) WAV decode. NOT AsyncUpdater — its
-    // triggerAsyncUpdate posts to the system message queue, which takes a lock
-    // (audio-thread hazard).
-    void parameterChanged (const juce::String& parameterID, float newValue) override;
-    void timerCallback() override;
-    void loadSourceCharacterByIndex (int index);
-    void loadMicCharacterByIndex (int index);
-    void loadCharactersFromParams();
-    void loadAmbientBedById (const juce::String& bedId);
-
     /** Applies an edit to the live scene under presetLock, refreshes the distance
         model from the mic-array centre, and requests a re-render. */
     void mutateSceneAndRender (const std::function<void (Worldizer::Scene&)>& edit,
@@ -269,23 +241,16 @@ private:
         inner scratch buffer ever has to grow on the audio thread. */
     void processChunk (juce::AudioBuffer<float>& buffer);
 
-    static constexpr const char* kDefaultPreset = "small_concrete_room";
+    // The one default room: what a fresh instance opens with, what currentPresetId
+    // starts as, and the fallback when a restored session names a missing preset.
+    // "hallway" is the archetypal worldizing space: obviously a real room, but
+    // moderate enough not to swamp the source. Any directory name under
+    // Resources/Presets/ (minus the .wzpreset suffix) is valid.
+    static constexpr const char* kDefaultPreset = "hallway";
 
-    Worldizer::ConvolutionEngine convolution;
+    Worldizer::ConvolutionEngine convolution { roomLatencyForTesting().load() };
     std::unique_ptr<Worldizer::PresetManager> presetManager;
     std::unique_ptr<Worldizer::RenderThread> renderThread;
-
-    // === Character chain + ambient bed (Slices 5.5 / 6) ===
-    Worldizer::SourceCharacter sourceCharacter;
-    Worldizer::MicCharacter    micCharacter;
-    Worldizer::AmbientBed      ambientBed;
-    juce::AudioParameterChoice* sourceCharParam = nullptr;
-    juce::AudioParameterChoice* micCharParam    = nullptr;
-    std::atomic<float>* sourceDriveValue  = nullptr;
-    std::atomic<float>* micNoiseValue     = nullptr;
-    std::atomic<float>* ambientLevelValue = nullptr;
-    std::atomic<bool> characterReloadNeeded { false };
-    juce::String currentAmbientBedId; // guarded by presetLock
 
     // Cached full-quality IR of the current EDITED scene, persisted in plugin
     // state so restoring an edited session loads instead of re-rendering (R8).
@@ -307,7 +272,11 @@ private:
     // signal and the un-processed input over ~8 ms. Audio-thread only.
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> bypassSmoothed;
     juce::AudioBuffer<float> bypassScratch; // per-chunk un-processed reference
-    int preparedCapacity = 8192;            // scratch length; chunk size cap in processBlock
+    int preparedCapacity = 8192;            // scratch length
+    // processBlock and the offline warm-up hand the chain chunks no larger than the block size
+    // the convolvers were prepared for: juce::dsp::Convolution writes past its buffers when given
+    // more (an offline bounce used to crash in warmUpChainOffline, which fed it 8192 at a time).
+    int preparedBlockSize = 512;
 
     // Output clip/ceiling indicator (UX): set true (audio thread) whenever the
     // safety ceiling actually catches a sample; polled + cleared by the editor.
@@ -316,7 +285,30 @@ public:
     /** True if the output soft-clip ceiling caught audio recently. The editor
         polls this to light a clip indicator, then clears it. */
     bool getAndClearCeilingActive() noexcept { return ceilingActive.exchange (false); }
+
+    /** Tests only: processors constructed while this is above 0 give the room convolver that
+        fixed delay, so a test can prove the delay is reported and that host bypass keeps it.
+        Shipping builds never set it (Worldizer's convolvers are zero-latency). */
+    static std::atomic<int>& roomLatencyForTesting() { static std::atomic<int> samples { 0 }; return samples; }
+
+    /** The default room's preset id (kDefaultPreset), for the editor's delete flow. */
+    static juce::String getDefaultPresetId() { return kDefaultPreset; }
+
+    /** Highest input / output sample magnitude (linear) since the last call. The audio thread
+        raises them (lock-free); the editor's level meters read and reset them. */
+    float getAndResetInputPeak() noexcept  { return inputPeak.exchange (0.0f); }
+    float getAndResetOutputPeak() noexcept { return outputPeak.exchange (0.0f); }
+
+    /** Counts blocks with sound in them (input or output above -80 dBFS), so live-sound
+        displays can rest in silence (zqsfx_ui resting displays). Outlives the editor. */
+    zqsfx::ui::ActivityFlag activity;
 private:
+    static void raisePeak (std::atomic<float>& peak, float v) noexcept
+    {
+        auto prev = peak.load (std::memory_order_relaxed);
+        while (v > prev && ! peak.compare_exchange_weak (prev, v, std::memory_order_relaxed)) {}
+    }
+    std::atomic<float> inputPeak { 0.0f }, outputPeak { 0.0f };
 
     mutable juce::CriticalSection presetLock;
     std::atomic<int> sceneRevision { 0 };
@@ -333,6 +325,10 @@ private:
     std::atomic<bool> shellConverted { false };
 
     juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None> dryDelay { 8192 };
+    // The bypass reference is delayed by the same reported latency as the dry path, so host
+    // bypass (which runs processBlock with the bypass parameter on: getBypassParameter) keeps
+    // the plugin's delay and the track never jumps in time (audit M18; HOUSE.md Bypass).
+    juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::None> bypassDelay { 8192 };
     int currentDryDelaySamples = 0;
 
     // === Distance model (Slice 4.5) — wet-path only ===
@@ -342,7 +338,7 @@ private:
     juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Lagrange3rd> wetPreDelay { 1 << 16 };
     // SmoothedValue is NOT thread-safe, so the message thread only writes the
     // atomic *targets*; the audio thread applies them via setTargetValue at the
-    // top of processBlock (same pattern as drive/noise/bed level).
+    // top of processBlock.
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear>         preDelaySmoothed;   // audio thread only
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> attenuationSmoothed; // audio thread only
     std::atomic<float> preDelaySamplesTarget { 0.0f };

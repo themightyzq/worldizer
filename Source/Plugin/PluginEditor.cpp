@@ -9,6 +9,29 @@ static_assert (WORLDIZER_HAS_ZQSFX_UI, "The Worldizer plugin target must link zq
 
 namespace Col = Worldizer::Colors;
 
+namespace
+{
+// WorldizerLookAndFeel::drawTextEditorOutline already draws the accent focus outline on every
+// TextEditor that uses it, so they keep that one and must not get a second ring from
+// enableFocusRings. A dialog is its own desktop window and does not inherit the editor's look:
+// it must be given it with styleDialog() first, or its text fields show JUCE's default outline.
+void markTextEditorsOwnRing (juce::Component& c)
+{
+    for (auto* child : c.getChildren())
+    {
+        if (auto* te = dynamic_cast<juce::TextEditor*> (child))
+            zqsfx::ui::markOwnFocusRing (*te);
+        markTextEditorsOwnRing (*child);
+    }
+}
+
+void enableHouseFocusRings (juce::Component& root)
+{
+    markTextEditorsOwnRing (root);
+    zqsfx::ui::enableFocusRings (root);
+}
+}
+
 //==============================================================================
 WorldizerAudioProcessorEditor::WorldizerAudioProcessorEditor (WorldizerAudioProcessor& p)
     : AudioProcessorEditor (&p),
@@ -44,6 +67,11 @@ WorldizerAudioProcessorEditor::WorldizerAudioProcessorEditor (WorldizerAudioProc
     // --- Logo (About-box trigger, far right of the header) ---
     logo.onClick = [this] { showAboutBox(); };
     addAndMakeVisible (logo);
+    // House Update notice: checks the Hub's version file at most once a day, in the background,
+    // and badges the logo when a newer Worldizer exists. Never downloads anything.
+    if (updateCheckAllowed().load())
+        updateNotice = std::make_unique<zqsfx::ui::UpdateNotice> (logo, Worldizer::kUpdateProductId,
+                                                                   JucePlugin_VersionString);
 
     // --- Sidebar ---
     presetBrowser.setSelectedPresetId (p.getCurrentPresetId());
@@ -133,8 +161,13 @@ WorldizerAudioProcessorEditor::WorldizerAudioProcessorEditor (WorldizerAudioProc
     renderingIndicator.setText ("rendering...", juce::dontSendNotification);
     renderingIndicator.setJustificationType (juce::Justification::centred);
     renderingIndicator.setColour (juce::Label::textColourId, Col::primary);
-    renderingIndicator.setVisible (false);
-    addAndMakeVisible (renderingIndicator);
+    // Hidden until the timer sees a real render. addChildComponent, not
+    // addAndMakeVisible: the latter would show "rendering..." on every fresh
+    // editor until the first timer tick (WZ-12).
+    addChildComponent (renderingIndicator);
+
+    // --- Level meters (input / output) ---
+    addAndMakeVisible (levelMeters);
 
     // --- Mic array controls (control row 2) ---
     auto makeSectionLabel = [this] (juce::Label& l, const juce::String& text, float pt, juce::Colour c)
@@ -258,67 +291,6 @@ WorldizerAudioProcessorEditor::WorldizerAudioProcessorEditor (WorldizerAudioProc
 
     syncMicControlsFromProcessor();
 
-    // --- Character row (Slice 5.5) + ambient level (Slice 6) ---
-    makeSectionLabel (speakerSectionLabel, "SPEAKER", 12.0f, Col::primary);
-    makeSectionLabel (micCharSectionLabel, "MIC",     12.0f, Col::primary);
-    makeSectionLabel (ambientSectionLabel, "AMBIENT", 12.0f, Col::primary);
-
-    // Pickers: hover = instant audition (the character convolver crossfades
-    // internally); click = commit to the parameter; close = restore committed.
-    auto wireCharacterPicker = [this] (Worldizer::CharacterPicker& picker, const char* paramId,
-                                       std::function<void (int)> audition, std::function<void()> endAudition)
-    {
-        auto* param = dynamic_cast<juce::AudioParameterChoice*> (processorRef.apvts.getParameter (paramId));
-        jassert (param != nullptr);
-        picker.setSelectedIndex (param->getIndex());
-        picker.onSelected = [param] (int index)
-        {
-            param->beginChangeGesture();
-            param->setValueNotifyingHost (param->convertTo0to1 ((float) index));
-            param->endChangeGesture();
-        };
-        picker.onAudition    = std::move (audition);
-        picker.onAuditionEnd = std::move (endAudition);
-        addAndMakeVisible (picker);
-    };
-    // Track whether an audition is actually in flight, so the destructor only
-    // ends one that's running (avoids a redundant WAV reload + crossfade on every
-    // editor close).
-    wireCharacterPicker (speakerPicker, "sourceCharacter",
-                         [this] (int i) { sourceAuditionActive = true; processorRef.auditionSourceCharacter (i); },
-                         [this] { processorRef.endSourceCharacterAudition(); sourceAuditionActive = false; });
-    wireCharacterPicker (micCharPicker, "micCharacter",
-                         [this] (int i) { micAuditionActive = true; processorRef.auditionMicCharacter (i); },
-                         [this] { processorRef.endMicCharacterAudition(); micAuditionActive = false; });
-
-    // Small knobs matching the mic-row style.
-    auto setupSmallKnob = [this] (juce::Slider& s, juce::Label& l, const juce::String& name, const juce::String& tip)
-    {
-        s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-        s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 56, 16);
-        s.setTooltip (tip);
-        s.setTitle (name);
-        s.setDescription (tip);
-        addAndMakeVisible (s);
-        l.setText (name, juce::dontSendNotification);
-        l.setColour (juce::Label::textColourId, Col::onSurfaceVariant);
-        l.setFont (juce::Font (juce::FontOptions (11.0f).withStyle ("Bold")));
-        l.setJustificationType (juce::Justification::centredLeft);
-        addAndMakeVisible (l);
-    };
-    setupSmallKnob (driveSlider,   driveLabel,   "Drive",
-                    "Light speaker nonlinearity - gently saturates the reproducer before the room.");
-    setupSmallKnob (noiseSlider,   noiseLabel,   "Noise",
-                    "Microphone self-noise floor added to the wet path.");
-    setupSmallKnob (ambientSlider, ambientLabel, "Bed",
-                    "Level of the preset's ambient room-tone bed (Off = no bed).");
-    driveAttach   = std::make_unique<juce::SliderParameterAttachment> (*p.apvts.getParameter ("sourceDrive"),  driveSlider);
-    zqsfx::ui::setDoubleClickDefault (driveSlider, *p.apvts.getParameter ("sourceDrive"));
-    noiseAttach   = std::make_unique<juce::SliderParameterAttachment> (*p.apvts.getParameter ("micNoise"),     noiseSlider);
-    zqsfx::ui::setDoubleClickDefault (noiseSlider, *p.apvts.getParameter ("micNoise"));
-    ambientAttach = std::make_unique<juce::SliderParameterAttachment> (*p.apvts.getParameter ("ambientLevel"), ambientSlider);
-    zqsfx::ui::setDoubleClickDefault (ambientSlider, *p.apvts.getParameter ("ambientLevel"));
-
     // === Edit-mode UI wiring (Slice 6a) — components are hidden until setEditMode(true) ===
     addChildComponent (editorTools);
     editorTools.onToolChanged = [this] (auto t) { roomView.setTool (t); updateStatusBar(); };
@@ -402,6 +374,7 @@ WorldizerAudioProcessorEditor::WorldizerAudioProcessorEditor (WorldizerAudioProc
 
     presetBrowser.onSaveAsRequested = [this] { onSaveAsButton(); };
     presetBrowser.onRenameRequested = [this] { onRenameButton(); };
+    presetBrowser.onDeleteRequested = [this] { onDeleteButton(); };
     setWantsKeyboardFocus (true);
 
     // --- Footer ---
@@ -436,18 +409,34 @@ WorldizerAudioProcessorEditor::WorldizerAudioProcessorEditor (WorldizerAudioProc
     }
 
     startTimerHz (10);
+
+    enableHouseFocusRings (*this);
 }
 
 WorldizerAudioProcessorEditor::~WorldizerAudioProcessorEditor()
 {
     stopTimer();
-    // If the window closes mid-hover in a character picker, the CallOutBox's
-    // restore callback dies with it (SafePointer) — make sure the processor is
-    // not left playing an uncommitted audition IR. Only when one is actually in
-    // flight (else this is a needless WAV reload + crossfade on every close).
-    if (sourceAuditionActive) processorRef.endSourceCharacterAudition();
-    if (micAuditionActive)    processorRef.endMicCharacterAudition();
+    // A dialog still open when the window closes must let go of lookAndFeel, which dies
+    // with this editor. (Component holds it by weak reference, so release builds would
+    // fall back safely anyway; this keeps Debug clear of ~LookAndFeel's in-use assertion.)
+    for (auto& d : styledDialogs)
+        if (d != nullptr)
+            d->setLookAndFeel (nullptr);
     setLookAndFeel (nullptr);
+}
+
+//==============================================================================
+void WorldizerAudioProcessorEditor::styleDialog (juce::AlertWindow& w)
+{
+    w.setLookAndFeel (&lookAndFeel);
+    styledDialogs.add (&w);
+    enableHouseFocusRings (w);
+}
+
+void WorldizerAudioProcessorEditor::releaseDialog (juce::AlertWindow& w)
+{
+    w.setLookAndFeel (nullptr);
+    styledDialogs.removeIf ([&w] (const auto& d) { return d == nullptr || d.getComponent() == &w; });
 }
 
 //==============================================================================
@@ -660,6 +649,7 @@ void WorldizerAudioProcessorEditor::onSaveAsButton()
     w->addComboBox ("cat", cats, "Category");
     w->addButton ("Save",   1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    styleDialog (*w);
 
     // SafePointer: the dialog can outlive the editor (host closes the plugin
     // window while it is up) — a raw `this` would dangle.
@@ -667,6 +657,8 @@ void WorldizerAudioProcessorEditor::onSaveAsButton()
     w->enterModalState (true, juce::ModalCallbackFunction::create ([safeThis, w] (int code)
     {
         std::unique_ptr<juce::AlertWindow> owner (w);
+        if (safeThis != nullptr)
+            safeThis->releaseDialog (*w);   // else the editor's destructor already did
         if (code != 1 || safeThis == nullptr)
             return;
         auto* self = safeThis.getComponent();
@@ -720,6 +712,7 @@ void WorldizerAudioProcessorEditor::onRenameButton()
     w->getTextEditor ("name")->setDescription ("New display name for this user preset.");
     w->addButton ("Rename", 1, juce::KeyPress (juce::KeyPress::returnKey));
     w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    styleDialog (*w);
 
     // SafePointer: the dialog can outlive the editor (host closes the plugin
     // window while it is up) — a raw `this` would dangle.
@@ -727,6 +720,8 @@ void WorldizerAudioProcessorEditor::onRenameButton()
     w->enterModalState (true, juce::ModalCallbackFunction::create ([safeThis, w, presetId] (int code)
     {
         std::unique_ptr<juce::AlertWindow> owner (w);
+        if (safeThis != nullptr)
+            safeThis->releaseDialog (*w);   // else the editor's destructor already did
         if (code != 1 || safeThis == nullptr)
             return;
         auto* self = safeThis.getComponent();
@@ -754,18 +749,81 @@ void WorldizerAudioProcessorEditor::onRenameButton()
     }), false);
 }
 
+void WorldizerAudioProcessorEditor::onDeleteButton()
+{
+    const auto presetId = presetBrowser.getSelectedPresetId();
+    if (presetId.isEmpty() || ! processorRef.getPresetManager().isUserPreset (presetId))
+        return;
+
+    const bool isLoaded = processorRef.getCurrentPresetId() == presetId;
+    juce::String message = "Move \"" + presetBrowser.getSelectedPresetDisplayName()
+                         + "\" to the Trash? You can put it back from the Trash in Finder.";
+    if (isLoaded)
+        message += "\n\nIt is the room you have open, so Worldizer will open the default room"
+                   + juce::String (processorRef.hasUncommittedEdits() ? " and your unsaved edits will be lost." : ".");
+
+    // An AlertWindow like Save As and Rename, so it wears the editor's look and focus rings.
+    auto* w = new juce::AlertWindow ("Delete preset", message, juce::AlertWindow::QuestionIcon, this);
+    w->addButton ("Move to Trash", 1);
+    w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    styleDialog (*w);
+
+    // SafePointer: the dialog can outlive the editor (host closes the plugin window).
+    juce::Component::SafePointer<WorldizerAudioProcessorEditor> safeThis (this);
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([safeThis, w, presetId] (int code)
+    {
+        std::unique_ptr<juce::AlertWindow> owner (w);
+        if (safeThis != nullptr)
+            safeThis->releaseDialog (*w);   // else the editor's destructor already did
+        if (code != 1 || safeThis == nullptr)
+            return;
+        juce::String err;
+        if (! safeThis->deletePresetConfirmed (presetId, err))
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon,
+                                                    "Delete failed", err, "OK", safeThis.getComponent());
+    }), false);
+}
+
+bool WorldizerAudioProcessorEditor::deletePresetConfirmed (const juce::String& presetId, juce::String& errorOut)
+{
+    const bool wasLoaded = processorRef.getCurrentPresetId() == presetId;
+    if (! processorRef.getPresetManager().deleteUserPreset (presetId, errorOut))
+        return false;
+
+    presetBrowser.refreshList();
+    if (wasLoaded)
+    {
+        // Call: deleting the open room opens the default room, the same one a fresh instance
+        // opens, rather than guessing at a neighbour. The prompt already said so.
+        processorRef.clearDirtyFlag();
+        onPresetSelected (WorldizerAudioProcessor::getDefaultPresetId());
+    }
+    presetBrowser.setSelectedPresetId (processorRef.getCurrentPresetId());
+    updateSubtitle();
+    return true;
+}
+
+zqsfx::ui::AboutInfo WorldizerAudioProcessorEditor::makeAboutInfo()
+{
+    zqsfx::ui::AboutInfo info;
+    info.productName = "Worldizer";
+    info.version     = JucePlugin_VersionString;
+    // The credit lines the old AlertWindow About box carried (the company, licence and contact
+    // lines are the House box's own rows now).
+    info.credits     = { "Built with JUCE.",
+                         "Fonts: Barlow Condensed, VT323, IBM Plex Mono (SIL OFL).",
+                         "Knobs: CC0 designs from the g200kg KnobGallery." };
+    info.sourceUrl   = "https://github.com/themightyzq/worldizer";
+    info.processor   = &processorRef;  // the "Delay:" row, read live
+    info.productId   = updateCheckAllowed().load() ? juce::String (Worldizer::kUpdateProductId) : juce::String();
+    return info;
+}
+
 void WorldizerAudioProcessorEditor::showAboutBox()
 {
-    // ASCII-only (style guide section 5 / migration spec): no existing About box to preserve
-    // product text from, and no Murch/Burtt credit line to keep (there wasn't one) — the
-    // product name/version + the standard ZQ SFX credit block is the whole of it.
-    const juce::String text =
-        juce::String ("Worldizer ") + JucePlugin_VersionString + "\n\n"
-        + "ZQ SFX - https://www.zq-sfx.com - connect@zq-sfx.com\n"
-        + "Free software under GPL-3.0-or-later. Built with JUCE.\n"
-        + "Fonts: Barlow Condensed, VT323, IBM Plex Mono (SIL OFL).\n"
-        + "Knobs: CC0 designs from the g200kg KnobGallery.";
-    juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::NoIcon, "About Worldizer", text, "OK", this);
+    if (updateNotice != nullptr)
+        updateNotice->refresh();
+    zqsfx::ui::AboutBox::show (*this, makeAboutInfo(), &logo);
 }
 
 bool WorldizerAudioProcessorEditor::keyPressed (const juce::KeyPress& k)
@@ -854,17 +912,6 @@ void WorldizerAudioProcessorEditor::timerCallback()
             repaint (outputGainSlider.getBounds().expanded (10));
     }
 
-    // Keep the character pickers tracking the parameters (automation, preset
-    // defaults, state restore) — cheap: setSelectedIndex only repaints on change.
-    auto syncPicker = [this] (Worldizer::CharacterPicker& picker, const char* paramId)
-    {
-        if (auto* param = dynamic_cast<juce::AudioParameterChoice*> (processorRef.apvts.getParameter (paramId)))
-            if (param->getIndex() != picker.getSelectedIndex())
-                picker.setSelectedIndex (param->getIndex());
-    };
-    syncPicker (speakerPicker, "sourceCharacter");
-    syncPicker (micCharPicker, "micCharacter");
-
     // Sync the UI if the preset changed outside the browser (e.g. state restore),
     // OR the scene changed under the SAME preset id (state restore with a
     // different mic config / positions / sectors — the id check alone misses it).
@@ -926,7 +973,6 @@ void WorldizerAudioProcessorEditor::paint (juce::Graphics& g)
         g.drawVerticalLine (x2, (float) knobRowBounds.getY() + 8, (float) knobRowBounds.getBottom() - 8);
 
         g.drawHorizontalLine (micRowBounds.getY(), 8.0f, (float) getWidth() - 8.0f);
-        g.drawHorizontalLine (characterRowBounds.getY(), 8.0f, (float) getWidth() - 8.0f);
     }
 
     // Output-ceiling clip dot: lights when the safety soft-clip catches the output,
@@ -962,11 +1008,10 @@ void WorldizerAudioProcessorEditor::resized()
     footer.removeFromRight (resizeGripClearance);
     githubLink.setBounds (footer.removeFromRight (260).reduced (8, 1));
 
-    // Control area: gain row + mic row + character row.
-    controlRowBounds   = area.removeFromBottom (206);
-    knobRowBounds      = controlRowBounds.withHeight (86);
-    micRowBounds       = controlRowBounds.withTrimmedTop (86).withHeight (64);
-    characterRowBounds = controlRowBounds.withTrimmedTop (150);
+    // Control area: gain row + mic row.
+    controlRowBounds = area.removeFromBottom (150);
+    knobRowBounds    = controlRowBounds.withHeight (86);
+    micRowBounds     = controlRowBounds.withTrimmedTop (86).withHeight (64);
 
     {
         auto cr = knobRowBounds.reduced (12, 10);
@@ -991,6 +1036,7 @@ void WorldizerAudioProcessorEditor::resized()
         sweepButton.setBounds  (ab.removeFromLeft (bw)); ab.removeFromLeft (6);
         noiseButton.setBounds  (ab.removeFromLeft (bw));
 
+        levelMeters.setBounds (indicatorArea.removeFromRight (48).withTrimmedTop (-4).withTrimmedBottom (-4));
         renderingIndicator.setBounds (indicatorArea);
     }
 
@@ -1019,37 +1065,6 @@ void WorldizerAudioProcessorEditor::resized()
         };
         knobCol (xyAngleLabel, xyAngleSlider, 60);
         knobCol (rotateLabel,  rotateSlider,  64);
-    }
-
-    // Character row: [SPEAKER] picker  Drive | [MIC] picker  Noise | [AMBIENT] Bed
-    {
-        auto chr = characterRowBounds.reduced (12, 6);
-
-        auto pickerCol = [&chr] (juce::Label& section, Worldizer::CharacterPicker& picker,
-                                 juce::Label& knobLabel, juce::Slider& knob, int sectionW, int pickerW)
-        {
-            section.setBounds (chr.removeFromLeft (sectionW).withTrimmedTop (8));
-            picker.setBounds (chr.removeFromLeft (pickerW).withSizeKeepingCentre (pickerW, 26));
-            chr.removeFromLeft (10);
-            knobLabel.setBounds (chr.removeFromLeft (44).withTrimmedTop (8));
-            knob.setBounds (chr.removeFromLeft (52));
-            chr.removeFromLeft (18);
-        };
-        // Responsive: everything except the two pickers is fixed-width; the pickers
-        // absorb the remaining slack so the whole row (through AMBIENT/Bed) always
-        // fits — never truncating off the right edge at the minimum window width.
-        const int fixedSpeaker = 70 + 10 + 44 + 52 + 18; // section + gaps + Drive
-        const int fixedMic     = 40 + 10 + 44 + 52 + 18; // section + gaps + Noise
-        const int ambientBlock = 72 + 34 + 52;           // AMBIENT + Bed
-        const int pickerBudget = chr.getWidth() - fixedSpeaker - fixedMic - ambientBlock;
-        const int pickerW = juce::jlimit (90, 170, pickerBudget / 2);
-
-        pickerCol (speakerSectionLabel, speakerPicker, driveLabel, driveSlider, 70, pickerW);
-        pickerCol (micCharSectionLabel, micCharPicker, noiseLabel, noiseSlider, 40, pickerW);
-
-        ambientSectionLabel.setBounds (chr.removeFromLeft (72).withTrimmedTop (8));
-        ambientLabel.setBounds (chr.removeFromLeft (34).withTrimmedTop (8));
-        ambientSlider.setBounds (chr.removeFromLeft (52));
     }
 
     // Sidebar + (edit-mode panels) + room view fill the rest.

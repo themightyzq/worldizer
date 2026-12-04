@@ -9,7 +9,7 @@
 #include "../UI/EditorToolPalette.h"
 #include "../UI/InspectorPanel.h"
 #include "../UI/UndoStack.h"
-#include "../UI/CharacterPicker.h"
+#include "../UI/LevelMeters.h"
 
 /**
     Worldizer — Slice 4 editor. Top-down RoomView2D centrepiece, collapsible preset
@@ -40,19 +40,44 @@ private:
     void setEditMode (bool on);
     void onSaveAsButton();                     // shows the modal Save-As dialog
     void onRenameButton();                     // shows the modal Rename dialog (user presets only)
+    void onDeleteButton();                     // asks, then moves the user preset to the Trash
+public:
+    /** Deletes a user preset (to the Trash) and, if it was the loaded one, opens the default
+        room. What the Delete confirmation runs; public so tests can drive it without a dialog. */
+    bool deletePresetConfirmed (const juce::String& presetId, juce::String& errorOut);
+private:
+    /** Gives a dialog (its own desktop window, so it does not inherit the editor's look)
+        the editor's WorldizerLookAndFeel and house focus rings. Call before showing it and
+        releaseDialog() before deleting it; the editor's destructor releases any still open. */
+    void styleDialog (juce::AlertWindow& w);
+    void releaseDialog (juce::AlertWindow& w);
     void handleInspectorEdit (std::function<void (Worldizer::Scene&)> mutator); // push undo + apply
     void confirmDiscardThenAsync (std::function<void()> onProceed);              // discard prompt
     void doUndo();
     void updateStatusBar();
     void showAboutBox();
 
+public:
+    /** What the House About box shows (credits, delay row, Update notice id). Public so tests
+        can check it without opening a window. */
+    zqsfx::ui::AboutInfo makeAboutInfo();
+
+    /** Tests only: when false, no editor creates an Update notice (no web request, nothing written
+        to the shared ZQ SFX/Updates folder) and the About box has no Update panel. zqsfx_ui 0.7.0
+        offers products no other way to keep a headless test off the network. Default true. */
+    static std::atomic<bool>& updateCheckAllowed() { static std::atomic<bool> allowed { true }; return allowed; }
+
+private:
+
     WorldizerAudioProcessor& processorRef;
     WorldizerLookAndFeel lookAndFeel;
+    juce::Array<juce::Component::SafePointer<juce::AlertWindow>> styledDialogs; // see styleDialog
 
     // Header
     juce::TextButton editButton { "Edit" };
     juce::TextButton bypassButton { "Bypass" };
     zqsfx::ui::LogoMark logo { "Worldizer" };   // far right of the header; the About-box trigger
+    std::unique_ptr<zqsfx::ui::UpdateNotice> updateNotice; // the logo's "!" badge (after logo: destroyed first)
     juce::String subtitleText;
 
     // Sidebar + main view
@@ -64,31 +89,22 @@ private:
     juce::Label  inputGainLabel, mixLabel, outputGainLabel;
     juce::TextButton clickButton { "Click" }, clicksButton { "Clicks" }, sweepButton { "Sweep" }, noiseButton { "Noise" };
     juce::Label  renderingIndicator;
+    Worldizer::LevelMeters levelMeters { processorRef }; // IN / OUT, rests in silence (audit N5)
 
     // Control row 2: mic array configuration / pattern / XY angle / rotate
     juce::Label    micSectionLabel, micConfigLabel, micPatternLabel, xyAngleLabel, rotateLabel;
     juce::ComboBox micConfigCombo, micPatternCombo;
     zqsfx::ui::Dial xyAngleSlider, rotateSlider;
 
-    // Control row 3 (Slices 5.5/6): character pickers + drive/noise/ambient knobs
-    juce::Label  speakerSectionLabel, micCharSectionLabel, ambientSectionLabel;
-    Worldizer::CharacterPicker speakerPicker { Worldizer::CharacterLibrary::speakers() };
-    Worldizer::CharacterPicker micCharPicker { Worldizer::CharacterLibrary::mics() };
-    zqsfx::ui::Dial driveSlider, noiseSlider, ambientSlider;
-    juce::Label  driveLabel, noiseLabel, ambientLabel;
-
     // Footer
     juce::HyperlinkButton githubLink;
 
-    juce::Rectangle<int> controlRowBounds;  // whole control area (rows 1+2+3)
+    juce::Rectangle<int> controlRowBounds;  // whole control area (rows 1+2)
     juce::Rectangle<int> knobRowBounds;     // row 1 only (cluster dividers)
     juce::Rectangle<int> micRowBounds;      // row 2 only (MIC section)
-    juce::Rectangle<int> characterRowBounds; // row 3 (SPEAKER / MIC CHARACTER / AMBIENT)
     bool positionsModified = false;
     int lastSceneRevision = -1; // editor-known scene revision; timer detects out-of-band changes
     bool shellJustConverted = false; // status-bar hint after entering edit mode on a brush preset
-    bool sourceAuditionActive = false; // a character hover-audition is currently in flight
-    bool micAuditionActive = false;
     int  clipHoldTicks = 0; // output ceiling caught audio; brief hold for the clip dot
 
     // === Edit-mode UI (Slice 6a) ===
@@ -99,8 +115,7 @@ private:
     juce::Label                  statusBar;
     Worldizer::Scene             previousScene; // snapshot for the next undo push
 
-    std::unique_ptr<juce::SliderParameterAttachment> inputGainAttach, mixAttach, outputGainAttach,
-                                                     driveAttach, noiseAttach, ambientAttach;
+    std::unique_ptr<juce::SliderParameterAttachment> inputGainAttach, mixAttach, outputGainAttach;
     std::unique_ptr<juce::ButtonParameterAttachment> bypassAttach;
 
     juce::TooltipWindow tooltipWindow { this, 500 };

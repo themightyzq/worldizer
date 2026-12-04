@@ -40,6 +40,9 @@ class ConvolutionEngine
 {
 public:
     ConvolutionEngine();
+    /** A convolver with a fixed processing delay (juce::dsp::Convolution::Latency). Worldizer's
+        own engines are zero-latency; tests use this to prove the delay is reported and kept. */
+    explicit ConvolutionEngine (int latencySamples);
     ~ConvolutionEngine();
 
     // === Lifecycle (message thread) ===
@@ -61,11 +64,9 @@ public:
 
         normalise=true (room IRs): JUCE's energy normalisation (0.125/sqrt(E)) —
         consistent wet level across scenes, tuned by ear since Slice 2.
-        normalise=false (character IRs): the IRs are pre-normalised to UNIT
-        ENERGY at bake, so characters — including the unit-impulse "none", whose
-        energy is exactly 1 — pass at unity loudness. (JUCE's normalisation
-        scales even a unit delta to 0.125 = -18 dB, which would make each
-        character stage a fixed 18 dB pad and "none" anything but a bypass.) */
+        normalise=false: the IR is used at its own level. (JUCE's normalisation
+        scales even a unit delta to 0.125 = -18 dB.) The plugin itself only loads
+        room IRs; the tests use this to check exact sample values. */
     LoadResult loadIR (const juce::AudioBuffer<float>& ir, double irSampleRate,
                        float crossfadeMs = 80.0f, bool normalise = true);
 

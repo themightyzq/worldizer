@@ -71,6 +71,7 @@ build_tests() {
   # shellcheck disable=SC2086
   cmake --build build-check --config "$cfg" --parallel 10 --target $targets
 }
+step "version agrees (CMake, Constants.h, CHANGELOG, README)" Tools/version_gate.sh
 step "configure build-check (first run only)" configure
 step "build the CTest programs" build_tests
 # Each test is its own program with its own temp files, so they run side by side.

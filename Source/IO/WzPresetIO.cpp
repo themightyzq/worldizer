@@ -250,11 +250,6 @@ juce::var WzPresetIO::metadataToJson (const Loaded& m)
         tags.add (t);
     o->setProperty ("tags", tags);
 
-    o->setProperty ("ambient_bed",              m.ambientBed.isEmpty()             ? juce::var() : juce::var (m.ambientBed));
-    if (m.ambientBed.isNotEmpty())
-        o->setProperty ("ambient_level_db", m.ambientLevelDb);
-    o->setProperty ("default_source_character", m.defaultSourceCharacter.isEmpty() ? juce::var() : juce::var (m.defaultSourceCharacter));
-    o->setProperty ("default_mic_character",    m.defaultMicCharacter.isEmpty()    ? juce::var() : juce::var (m.defaultMicCharacter));
     o->setProperty ("rendered_at", m.renderedAt);
 
     auto* rs = new juce::DynamicObject();
@@ -279,10 +274,9 @@ void WzPresetIO::metadataFromJson (const juce::var& v, Loaded& m)
         for (auto& t : *arr)
             m.tags.add (t.toString());
 
-    if (v["ambient_bed"].isString())              m.ambientBed             = v["ambient_bed"].toString();
-    if (v.hasProperty ("ambient_level_db"))       m.ambientLevelDb         = (float) (double) v["ambient_level_db"];
-    if (v["default_source_character"].isString()) m.defaultSourceCharacter = v["default_source_character"].toString();
-    if (v["default_mic_character"].isString())    m.defaultMicCharacter    = v["default_mic_character"].toString();
+    // Presets from before 0.0.13 also carry "ambient_bed", "ambient_level_db",
+    // "default_source_character" and "default_mic_character". Those layers were removed
+    // (WZ-32); the keys are ignored, so old presets still load.
 
     m.renderedAt = v.getProperty ("rendered_at", "").toString();
     const auto rs = v["render_settings"];

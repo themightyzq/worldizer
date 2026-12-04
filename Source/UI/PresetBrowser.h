@@ -28,7 +28,8 @@ private:
     bool selected = false, hovered = false;
 };
 
-/** Collapsible preset library sidebar: search, scrollable list, Save-As, polling. */
+/** Collapsible preset library sidebar: search, scrollable list, previous / next stepping,
+    Save-As, Rename and Delete (user presets), polling. */
 class PresetBrowser : public juce::Component,
                       private juce::Timer
 {
@@ -38,7 +39,7 @@ public:
 
     std::function<void (const juce::String& presetId)> onPresetSelected;
     std::function<void()> onCollapseChanged;
-    /** Fired by the "+ Save As" button (Slice 6a). The editor shows the dialog and
+    /** Fired by the "Save As" button (Slice 6a). The editor shows the dialog and
         invokes the processor's save flow. */
     std::function<void()> onSaveAsRequested;
 
@@ -46,6 +47,15 @@ public:
         disabled otherwise). The editor shows the rename dialog and calls
         PresetManager::renameUserPreset, then refreshes/reselects here. */
     std::function<void()> onRenameRequested;
+
+    /** Fired by the "Delete" button when a USER preset is selected (disabled otherwise). The
+        editor asks first, then calls PresetManager::deleteUserPreset (to the Trash). */
+    std::function<void()> onDeleteRequested;
+
+    /** Selects the previous (-1) or next (+1) preset in the list as shown (search filter
+        applied, wrapping at the ends) and fires onPresetSelected, exactly like a click.
+        Returns the id it selected, or empty if the list shows nothing. */
+    juce::String stepPreset (int delta);
 
     /** External rescan trigger (e.g. after the processor saves a new preset). */
     void refreshList() { rebuildList(); }
@@ -77,8 +87,10 @@ private:
     juce::TextEditor searchBox;
     juce::Viewport   listViewport;
     juce::Component  listContents;
-    juce::TextButton saveAsButton { "+ Save As" };
+    juce::TextButton saveAsButton { "Save As" };
     juce::TextButton renameButton { "Rename" };
+    juce::TextButton deleteButton { "Delete" };
+    juce::TextButton prevButton { "< Prev" }, nextButton { "Next >" };
 
     juce::OwnedArray<PresetEntry> entries;
     juce::String selectedPresetId;

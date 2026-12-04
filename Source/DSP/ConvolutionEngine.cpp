@@ -9,6 +9,14 @@ ConvolutionEngine::ConvolutionEngine()
 {
 }
 
+ConvolutionEngine::ConvolutionEngine (int latencySamples)
+    : convolverA (latencySamples > 0 ? std::make_unique<juce::dsp::Convolution> (juce::dsp::Convolution::Latency { latencySamples })
+                                     : std::make_unique<juce::dsp::Convolution>()),
+      convolverB (latencySamples > 0 ? std::make_unique<juce::dsp::Convolution> (juce::dsp::Convolution::Latency { latencySamples })
+                                     : std::make_unique<juce::dsp::Convolution>())
+{
+}
+
 ConvolutionEngine::~ConvolutionEngine() = default;
 
 void ConvolutionEngine::prepare (double sr, int maximumBlockSize, int channels)

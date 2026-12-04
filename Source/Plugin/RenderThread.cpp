@@ -27,6 +27,14 @@ void RenderThread::requestRender (const Job& job)
     wakeup.signal();
 }
 
+bool RenderThread::isIdle() const
+{
+    // run() pops the job and raises `busy` under jobLock, so under the same lock
+    // there is no instant at which a job is neither pending nor busy.
+    const juce::ScopedLock sl (jobLock);
+    return pendingJob == nullptr && ! busy.load();
+}
+
 void RenderThread::requestIRLoad (const juce::AudioBuffer<float>& ir, double irSampleRate, float crossfadeMs)
 {
     Job job;
@@ -134,7 +142,20 @@ void RenderThread::run()
         }
         rt.randomSeed = 12345;
 
-        const auto result = tracer.trace (job->scene, rt, 48000);
+        // Plugin closing (threadShouldExit) or drain() from prepareToPlay
+        // (abortWait) stops the trace within a few dozen rays, so neither waits
+        // out a full-quality trace. An aborted trace is thrown away.
+        const auto result = tracer.trace (job->scene, rt, 48000,
+                                          [this] { return threadShouldExit() || abortWait.load(); });
+        // The IR build below cannot be interrupted (~45 ms for a full render; its
+        // length is set by the fixed 4 s trace window), so skip it if a stop
+        // arrived just after the last ray.
+        if (result.aborted || threadShouldExit() || abortWait.load())
+        {
+            rendering.store (false);
+            busy.store (false);
+            continue;
+        }
 
         IRBuilder builder;
         IRBuilder::Settings irSettings;

@@ -80,6 +80,23 @@ PresetBrowser::PresetBrowser (PresetManager& mgr) : presetManager (mgr)
     renameButton.onClick = [this] { if (onRenameRequested) onRenameRequested(); };
     addAndMakeVisible (renameButton);
 
+    deleteButton.setTitle ("Delete Preset");
+    deleteButton.setDescription ("Move the selected user preset to the Trash.");
+    deleteButton.onClick = [this] { if (onDeleteRequested) onDeleteRequested(); };
+    addAndMakeVisible (deleteButton);
+
+    prevButton.setTitle ("Previous Preset");
+    prevButton.setTooltip ("Load the previous preset in the list.");
+    prevButton.setDescription ("Load the previous preset in the list.");
+    prevButton.onClick = [this] { stepPreset (-1); };
+    addAndMakeVisible (prevButton);
+
+    nextButton.setTitle ("Next Preset");
+    nextButton.setTooltip ("Load the next preset in the list.");
+    nextButton.setDescription ("Load the next preset in the list.");
+    nextButton.onClick = [this] { stepPreset (+1); };
+    addAndMakeVisible (nextButton);
+
     rebuildList();
     updateRenameButtonState();
 
@@ -113,6 +130,37 @@ void PresetBrowser::updateRenameButtonState()
         ? "Rename the selected preset."
         : (selectedPresetId.isEmpty() ? "Select a user preset to rename it."
                                       : "Factory presets cannot be renamed."));
+    deleteButton.setEnabled (isUser);
+    deleteButton.setTooltip (isUser
+        ? "Move the selected preset to the Trash."
+        : (selectedPresetId.isEmpty() ? "Select a user preset to delete it."
+                                      : "Factory presets cannot be deleted."));
+}
+
+juce::String PresetBrowser::stepPreset (int delta)
+{
+    juce::Array<PresetEntry*> shown;
+    for (auto* e : entries)
+        if (e->isVisible())
+            shown.add (e);
+    if (shown.isEmpty())
+        return {};
+
+    int current = -1;
+    for (int i = 0; i < shown.size(); ++i)
+        if (shown[i]->getPresetId() == selectedPresetId)
+            current = i;
+
+    // Nothing selected (or the selection is filtered out): Next starts at the top, Previous at the bottom.
+    const int n = shown.size();
+    const int target = current < 0 ? (delta > 0 ? 0 : n - 1) : ((current + delta) % n + n) % n;
+    const auto id = shown[target]->getPresetId();
+
+    setSelectedPresetId (id);
+    listViewport.setViewPosition (0, juce::jmax (0, shown[target]->getY() - listViewport.getHeight() / 2));
+    if (onPresetSelected)
+        onPresetSelected (id);
+    return id;
 }
 
 void PresetBrowser::setCollapsed (bool shouldBeCollapsed)
@@ -127,6 +175,9 @@ void PresetBrowser::setCollapsed (bool shouldBeCollapsed)
     listViewport.setVisible (! collapsed);
     saveAsButton.setVisible (! collapsed);
     renameButton.setVisible (! collapsed);
+    deleteButton.setVisible (! collapsed);
+    prevButton.setVisible (! collapsed);
+    nextButton.setVisible (! collapsed);
 
     resized();
     repaint();
@@ -163,6 +214,7 @@ void PresetBrowser::rebuildList()
         listContents.addAndMakeVisible (e);
     }
 
+    zqsfx::ui::enableFocusRings (listContents);
     layoutList();
     updateRenameButtonState();
 }
@@ -254,10 +306,19 @@ void PresetBrowser::resized()
 
     // 40 px row - 2*4 px vertical padding = 32 px tall buttons, comfortably over
     // the 22 px minimum hit target.
-    auto buttonRow = b.removeFromBottom (40).reduced (8, 4);
-    renameButton.setBounds (buttonRow.removeFromLeft ((buttonRow.getWidth() - 6) / 2));
-    buttonRow.removeFromLeft (6);
+    auto buttonRow = b.removeFromBottom (36).reduced (8, 4);
+    const int third = (buttonRow.getWidth() - 8) / 3;
+    renameButton.setBounds (buttonRow.removeFromLeft (third));
+    buttonRow.removeFromLeft (4);
+    deleteButton.setBounds (buttonRow.removeFromLeft (third));
+    buttonRow.removeFromLeft (4);
     saveAsButton.setBounds (buttonRow);
+
+    // Previous / next sit above the edit buttons: stepping is the more common action.
+    auto stepRow = b.removeFromBottom (32).reduced (8, 2);
+    prevButton.setBounds (stepRow.removeFromLeft ((stepRow.getWidth() - 4) / 2));
+    stepRow.removeFromLeft (4);
+    nextButton.setBounds (stepRow);
 
     listViewport.setBounds (b.reduced (4, 2));
 
